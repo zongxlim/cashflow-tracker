@@ -666,7 +666,7 @@ async function loadConfig(manual) {
     } catch (e) { /* keep what's on the phone */ }
   }));
   if (!got && !next.missing.length) { configLoadedAt = 0; return stop('Couldn’t reach Excel — try again'); }
-  if (got) next.loaded = nowStamp();
+  if (got) next.loaded = new Date().toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
   // Once everything comes from Excel, the copies older versions kept on the phone aren't needed
   if (got === 3) ['cf_favorites', 'cf_fav_deleted', 'cf_cat_sub'].forEach(k => localStorage.removeItem(k));
   applyConfig(next);
@@ -723,8 +723,11 @@ const MAIN_BALANCES = [
   { sheet: 'Cash', col: 'Venmo' }
 ];
 
-function nowStamp() {
-  return new Date().toLocaleString('en-US', { month:'short', day:'numeric', year:'numeric', hour:'numeric', minute:'2-digit', hour12:true, timeZoneName:'short' });
+// Inputted / Uploaded: ISO 8601 local time with its UTC offset (2026-12-18T12:12:05-06:00), so any tool can read it
+function nowStamp(d = new Date()) {
+  const p = n => String(Math.abs(n)).padStart(2, '0'), off = -d.getTimezoneOffset();
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+    + `${off < 0 ? '-' : '+'}${p(Math.trunc(off / 60))}:${p(off % 60)}`;
 }
 
 function round2(n) { return Math.round(n * 100) / 100; }

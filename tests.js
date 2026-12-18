@@ -828,6 +828,11 @@ changingSheet=true; toasts=[]; await syncQueue(); ok(toasts.some(t=>t.includes('
 ok(busySending()===true,'counts as busy'); changingSheet=false;
   },
 
+  'Timestamps (ISO 8601)': async () => {
+const s=nowStamp(new Date(2026,11,18,9,5,7)), off=-new Date(2026,11,18).getTimezoneOffset(), p=n=>String(Math.abs(n)).padStart(2,'0');
+ok(s===`2026-12-18T09:05:07${off<0?'-':'+'}${p(Math.trunc(off/60))}:${p(off%60)}`,'local time with offset: '+s);
+ok(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$/.test(nowStamp()) && Math.abs(new Date(nowStamp()).getTime()-Date.now())<5000,'any tool reads it back as the same moment');
+  },
 };
 
 (async () => {
