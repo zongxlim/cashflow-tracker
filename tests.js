@@ -830,6 +830,14 @@ changingSheet=true; toasts=[]; await syncQueue(); ok(toasts.some(t=>t.includes('
 ok(busySending()===true,'counts as busy'); changingSheet=false;
   },
 
+  'Switching to another workbook': async () => {
+showToast=()=>{}; global.setTimeout=()=>{}; const g=id=>document.getElementById(id);
+msalInstance={getAllAccounts:()=>[]}; store.cf_file_path='old.xlsx'; g('cfg-file-path').value='new.xlsx';
+columnCache={CashTable:['Date']}; balanceCache={Cash:{Checking:5},Credit:{}}; balanceTs=Date.now(); analysisCache={headers:[]}; configLoadedAt=Date.now();
+isSyncing=true; saveConfig(); ok(store.cf_file_path==='old.xlsx' && balanceCache,'mid-sync → not changed'); isSyncing=false;
+saveConfig(); ok(store.cf_file_path==='new.xlsx' && balanceCache===null && balanceTs===0 && analysisCache===null && configLoadedAt===0 && !Object.keys(columnCache).length,'old balances, analysis and columns are dropped, never shown as the new file’s');
+  },
+
   'Timestamps (ISO 8601)': async () => {
 const s=nowStamp(new Date(2026,11,18,9,5,7)), off=-new Date(2026,11,18).getTimezoneOffset(), p=n=>String(Math.abs(n)).padStart(2,'0');
 ok(s===`2026-12-18T09:05:07${off<0?'-':'+'}${p(Math.trunc(off/60))}:${p(off%60)}`,'local time with offset: '+s);
@@ -896,6 +904,86 @@ reset(); queue=[{...row('Cash',1),uncertain:true,sentAt:s1}]; toggleQueueEdit(0)
 queue=[{sheet:'Credit',hsaLinked:{cost:-5},group:{id:'g',i:1,n:2},payload:{...row('Credit',5).payload,category:'Health'}},{sheet:'Cash',hsa:true,uncertain:true,sentAt:s1,group:{id:'g',i:2,n:2},payload:row('Cash',-5).payload}]; toggleQueueEdit(0); ok(editingItem===null,'nor an expense whose linked row is ⚠');
 // Direct send
 reset(); queueMode=false; mode='late'; await commitRows([row('Cash',1)],'x'); await settle(); queueMode=true; ok(queue.length===0 && sheets.CashTable.length===1,'queue mode off: same check, written once');
+  },
+
+  'Trips (foreign cash)': async () => {
+let toasts=[]; showToast=m=>toasts.push(m); global.setTimeout=()=>0; const g=id=>document.getElementById(id); renderHistory=()=>{};
+g('balance-section').style.display='none'; g('analysis-section').style.display='none';
+store.cf_file_path='a.xlsx'; store.cf_table_cash='CashTable'; store.cf_table_credit='CreditTable';
+msalInstance={getAllAccounts:()=>[{}],acquireTokenSilent:async()=>({accessToken:'tok'})};
+const FULL=['Date','Venue','Activities','Method','Category','Sub','Sub2','Sub3','Cost','Checking','Remarks','Inputted','Uploaded','Local','Currency']; let COLS=FULL;
+let sheet=[], list=[], mode='', hook=null; // list = TripTable rows typed by the owner: [trip, currency, done]
+const at=(r,n)=>r[COLS.indexOf(n)], cents=n=>Math.round((n+Number.EPSILON)*100)/100;
+// What the TripTable formulas in Excel work out
+const left=name=>{ const rows=sheet.filter(r=>at(r,'Sub2')===name && at(r,'Local')!=null && at(r,'Local')!==''); return { local:cents(-rows.reduce((s,r)=>s+at(r,'Local'),0)), usd:cents(rows.reduce((s,r)=>s+(at(r,'Category')?-1:1)*at(r,'Cost'),0)) }; };
+global.fetch=async(url,opt={})=>{ const u=decodeURIComponent(url), r=(s,b)=>({ok:s<300,status:s,json:async()=>b});
+  if(u.includes('TripTable')){ const body=list?r(200,{values:[['Trip','Currency','Local left','USD left','Done'],...list.map(([n,c,d])=>[n,c,left(n).local,left(n).usd,d||''])]}):r(404,{}); if(hook) hook(); return body; }
+  if(/\/columns(\?\$select=name)?$/.test(u)) return r(200,{value:COLS.map(name=>({name}))});
+  if(u.includes('dataBodyRange')) { const n=u.match(/columns\/([^/]+)\//)[1]; return r(200,{values:sheet.map(x=>[at(x,n)])}); }
+  if(u.endsWith('/rows/add')) { const v=JSON.parse(opt.body).values; if(mode!=='lost') sheet.push(...v); if(mode) throw new Error('dropped'); return r(201,{}); }
+  if(u.endsWith('/createSession')||u.endsWith('/closeSession')) return r(201,{id:'S'}); throw new Error('unexpected '+u); };
+const settle=async()=>{ for(let i=0;i<40;i++) await new Promise(r=>setImmediate(r)); };
+const T='Testland 2027';
+const spend=async(amt,cat='F&D',method='__other__',custom='friend')=>{ switchSheet('Cash'); g('f-date').value='2027-03-05'; g('f-cost').value=amt; g('f-venue').value='Stall'; g('f-method').value=method; g('f-method-custom').value=custom; g('f-category').value=cat; await submitTransaction(); };
+const convert=async(dir,usd,local,acct='Checking')=>{ openConvert(); g('x-dir').value=dir; g('x-account').value=acct; g('x-usd').value=usd; g('x-local').value=local; await commitConvert(); };
+
+// No TripTable → feature invisible
+list=null; await loadTrips(); renderTrip(); ok(g('trip-bar').style.display==='none' && trips.length===0,'no TripTable → nothing shows');
+list=[[T,'myr'],['Old trip','THB','x'],['','EUR'],['No currency','']]; await loadTrips();
+ok(trips.length===1 && trips[0].currency==='MYR' && g('trip-bar').style.display==='' ,'trips read; Done, unnamed and currency-less rows skipped');
+switchSheet('Cash'); toggleTrip(0); await settle(); ok(store.cf_trip===T && g('trip-bar').innerHTML.includes('MYR 0.00 left') && g('cost-cur').textContent.includes('MYR'),'trip on: shows what is left, cost is in MYR');
+
+// The agreed example: $1,000 → 2,000
+await spend('44.00'); ok(queue.length===0 && toasts.at(-1).includes('Convert first')||toasts.at(-1).includes('add a Convert'),'nothing converted yet → blocked');
+await convert('to','1000.00','2000.00'); let p=queue[0].payload;
+ok(queue.length===1 && p.method==='Checking' && p.category==='' && p.cost===1000 && p.local===-2000 && p.currency==='MYR' && p.sub2===T,'convert row: account, no category, USD out, local in');
+await spend('44.00'); p=queue[1].payload; ok(p.cost===22 && p.local===44 && p.method==='friend' && p.category==='F&D' && p.sub2===T,'44 → $22.00, method free-form, tagged');
+await spend('1800.00','Travel','',''); ok(queue[2].payload.cost===900 && queue[2].payload.method==='','method may stay blank');
+ok(JSON.stringify(tripLeft(trips[0]))==='{"local":156,"usd":78}','pending rows count: 156 / $78 left');
+await syncQueue(); await settle(); ok(queue.length===0 && sheet.length===3 && JSON.stringify(left(T))==='{"local":156,"usd":78}' && trips[0].local===156 && trips[0].usd===78,'after sync: Excel and the phone agree');
+await loadTrips(); ok(trips[0].local===156 && trips[0].usd===78,'and again after re-reading');
+await convert('back','75.00','156.00'); ok(queue.length===2 && queue[0].payload.cost===-75 && queue[0].payload.local===156 && queue[1].payload.cost===3 && queue[1].payload.category==='Travel' && queue[1].payload.method==='','change back: $75 in, $3 difference as Travel');
+renderQueueReview(); ok(!g('queue-list').innerHTML.includes('title="Edit"') && g('queue-list').innerHTML.includes('MYR 156.00'),'pending list shows the local amount, no edit on trip rows');
+toggleQueueEdit(0); ok(editingItem===null,'edit blocked'); deleteQueueItem(1); ok(queue.length===0,'deleting one half removes both'); await settle();
+await convert('back','75.00','156.00'); await syncQueue(); await settle(); ok(JSON.stringify(left(T))==='{"local":0,"usd":0}','ends at exactly 0 and $0.00');
+ok(cents(sheet.reduce((s,r)=>s+(at(r,'Method')==='Checking'?at(r,'Cost'):0),0))===925 && cents(sheet.reduce((s,r)=>s+(at(r,'Category')?at(r,'Cost'):0),0))===925,'dollars that left Checking = dollars counted as spending');
+
+// Awkward numbers, many small rows, two conversions, a refund, syncing in between: always ends at zero
+let seed=7; const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;
+let worst='';
+for (let trial=0; trial<25; trial++) { sheet=[]; queue=[]; trips=[]; await loadTrips();
+  const add=async(cost,local,category)=>{ queue.push({sheet:'Cash',payload:{sub2:T,currency:'MYR',cost,local,category,inputted:'t'+Math.random()}}); if(rnd()<.2){ await syncQueue(); if(rnd()<.5) await loadTrips(); } };
+  const u1=cents(100+rnd()*1500), u2=cents(20+rnd()*300); await add(u1,-cents(300+rnd()*7000),'');
+  for(let k=0;k<40;k++){ if(k===20) await add(u2,-cents(50+rnd()*900),''); const l=tripLeft(trips[0]); const n=k===30?-cents(rnd()*5):cents(l.local*rnd()*.15); if(n) await add(tripUsd(l,n),n,'F&D'); }
+  const l=tripLeft(trips[0]); await add(tripUsd(l,l.local),l.local,'F&D'); await syncQueue(); const e=left(T);
+  const spent=cents(sheet.reduce((s,r)=>s+(at(r,'Category')?at(r,'Cost'):0),0)); if(e.local!==0||e.usd!==0||spent!==cents(u1+u2)) worst=JSON.stringify([trial,e,spent,u1+u2]); }
+ok(worst==='','25 made-up trips of 43 rows: local 0, USD 0.00, spending = dollars paid, every time '+worst);
+
+// Rules
+sheet=[]; queue=[]; trips=[]; await loadTrips(); await convert('to','100.00','400.00'); const n0=queue.length;
+await spend('10.00','F&D','Cash',''); ok(queue.length===n0 && toasts.at(-1).includes('one of your accounts'),'an account as Method → blocked (would count twice)');
+await spend('10.00',''); ok(queue.length===n0 && toasts.at(-1).includes('category'),'no category → blocked');
+await spend('400.01'); ok(queue.length===n0 && toasts.at(-1).includes('Only MYR 400.00'),'more than what is left → blocked');
+g('f-sub2').value='Wedding'; await spend('10.00'); ok(queue.length===n0 && toasts.at(-1).includes('Sub2'),'another Sub2 → asks'); resetForm();
+costNegative=true; await spend('10.00'); ok(queue.at(-1).payload.local===-10 && queue.at(-1).payload.cost===-2.5,'refund → both negative');
+g('f-cost').value='44'; renderTripUsd(); ok(g('trip-usd').textContent==='= $0.11','live USD under the cost, same typing rule (44 → 0.44)');
+// Cards abroad and favorites stay in USD
+resetForm(); switchSheet('Credit'); g('f-cost').value='31.20'; g('f-method').value='WF'; g('f-category').value='F&D'; await submitTransaction(); p=queue.at(-1); ok(p.sheet==='Credit' && p.payload.cost===31.2 && p.payload.sub2===T && p.payload.currency===undefined,'Credit: USD as typed, tagged with the trip, not in the local money');
+const before=JSON.stringify(tripLeft(trips[0])); applyFav(favorites.findIndex(f=>f.label==='Cloud')); g('f-cost').value='2.50'; await submitTransaction(); p=queue.at(-1); ok(p.payload.sub2==='' && p.payload.cost===2.5 && JSON.stringify(tripLeft(trips[0]))===before,'a favorite is not tagged');
+toggleTrip(0); switchSheet('Cash'); resetForm(); await spend('10.00'); p=queue.at(-1).payload; ok(p.cost===10 && p.sub2==='' && p.currency===undefined,'trip off → normal entry'); toggleTrip(0);
+// Currency without cents
+ok(parseMoneyInput('1234',tripDecimals({currency:'JPY'}))===1234 && fmtMoney(1234,0)==='1,234' && parseMoneyInput('1234')===12.34 && tripDecimals({currency:'??'})===2,'yen: 1234 means 1,234');
+// Cash table without the two columns → never written half
+queue=[]; COLS=FULL.slice(0,-2); columnCache={}; await convert('to','50.00','200.00'); const s0=sheet.length; await syncQueue(); ok(sheet.length===s0 && queue.length===1 && !queue[0].uncertain && toasts.some(x=>x.includes('Local and Currency')),'columns missing → not sent, kept, says why'); COLS=FULL; columnCache={};
+// Unconfirmed rows
+sheet=[]; queue=[]; trips=[]; await loadTrips(); await convert('to','100.00','400.00'); mode='late'; await syncQueue(); await settle(); mode=''; ok(queue.length===0 && trips[0].local===400 && trips[0].usd===100,'answer lost but written → counted once');
+sheet.forEach(r=>{r[COLS.indexOf('Uploaded')]='earlier';}); await spend('40.00'); mode='lost'; await syncQueue(); await settle(); mode=''; sheet.length=1; await loadTrips(); ok(queue[0].uncertain && tripLeft(trips[0]).local===360,'⚠ row still counts; Excel not re-read until it is settled');
+// A read that started before a sync finished is dropped
+queue=[]; trips=[]; await loadTrips(); hook=()=>{ tripEpoch++; trips[0].local=1; }; await loadTrips(); hook=null; ok(trips[0].local===1,'older read never overwrites newer figures');
+// Correction made in Excel is picked up
+sheet=[]; trips=[]; await loadTrips(); await convert('to','100.00','400.00'); await syncQueue(); sheet[0][COLS.indexOf('Cost')]=104; await loadTrips(); await spend('400.00'); ok(queue.at(-1).payload.cost===104,'fee added later in Excel → next entry uses it');
+// Another workbook
+g('cfg-file-path').value='b.xlsx'; list=null; saveConfig(); ok(trips.length===0 && !store.cf_trips,'other file → trips dropped');
   },
 };
 
