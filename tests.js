@@ -21,6 +21,8 @@ const html = fs.readFileSync(path.isAbsolute(file) ? file : path.join(__dirname,
 const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
 if (!scripts.length) { console.error(`No inline <script> found in ${file}`); process.exit(2); }
 const APP = scripts[scripts.length - 1][1];
+// The browser rule that limits where the page may connect (Content-Security-Policy)
+const CSP = Object.fromEntries((html.match(/Content-Security-Policy" content="([^"]*)"/) || [, ''])[1].split(';').map(d => d.trim().split(/\s+/)).map(([k, ...v]) => [k, v.join(' ')]));
 
 // The fake page every suite starts from: storage, elements that remember what is set on them,
 // an online browser, and the made-up setup
@@ -833,10 +835,77 @@ const s=nowStamp(new Date(2026,11,18,9,5,7)), off=-new Date(2026,11,18).getTimez
 ok(s===`2026-12-18T09:05:07${off<0?'-':'+'}${p(Math.trunc(off/60))}:${p(off%60)}`,'local time with offset: '+s);
 ok(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$/.test(nowStamp()) && Math.abs(new Date(nowStamp()).getTime()-Date.now())<5000,'any tool reads it back as the same moment');
   },
+
+  'Interrupted sends: check against Excel': async () => {
+let toasts=[]; showToast=m=>toasts.push(m); let timers=[]; global.setTimeout=(fn,ms)=>{timers.push({fn,ms});return timers.length;}; global.clearTimeout=()=>{}; let confirms=0; global.confirm=()=>{confirms++;return true;};
+const g=id=>document.getElementById(id); g('balance-section').style.display='none';
+store.cf_file_path='a.xlsx'; store.cf_table_cash='CashTable'; store.cf_table_credit='CreditTable';
+let redirects=0, silentFail=false;
+msalInstance={getAllAccounts:()=>[{}],acquireTokenSilent:async()=>{ if(silentFail) throw new Error('x'); return {accessToken:'tok'}; },acquireTokenRedirect:()=>{redirects++;},loginRedirect:()=>{redirects++;}};
+const ALL=['Date','Venue','Method','Cost','Checking','Remarks','Inputted','Uploaded']; let COLS={CashTable:ALL,CreditTable:ALL};
+let sheets={CashTable:[],CreditTable:[]}, calls=[], mode='', hook=null; // mode: what happens to a write
+global.fetch=async(url,opt={})=>{ const u=decodeURIComponent(url); calls.push(u); const r=(s,b)=>({ok:s<300,status:s,json:async()=>b}); const tn=(u.match(/tables\/([^/]+)\//)||[])[1];
+  if(u.includes('/range?')) return r(404,{});
+  if(/\/columns(\?\$select=name)?$/.test(u)) return r(200,{value:COLS[tn].map(name=>({name}))});
+  if(u.includes('dataBodyRange')) { if(hook) hook(); if(mode==='noread') return r(503,{}); const k=COLS[tn].indexOf(u.match(/columns\/([^/]+)\//)[1]); return r(200,{values:sheets[tn].map(x=>[x[k]])}); }
+  if(u.endsWith('/createSession')) return r(201,{id:'S'}); if(u.endsWith('/closeSession')) return r(204,{});
+  if(u.endsWith('/rows/add')) { const v=JSON.parse(opt.body).values; if(mode!=='lost') sheets[tn].push(...v); if(mode==='lost'||mode==='late') throw new Error('dropped'); return r(201,{}); }
+  throw new Error('unexpected '+u); };
+const settle=async()=>{ for(let i=0;i<40;i++) await new Promise(r=>setImmediate(r)); };
+const row=(sheet,c,at='2026-12-21T10:00:00-06:00')=>({sheet,payload:{date:'2026-12-21',venue:'V',method:'Checking',cost:c,inputted:at}});
+const reset=()=>{ queue=[]; sheets={CashTable:[],CreditTable:[]}; calls=[]; toasts=[]; timers=[]; mode=''; hook=null; confirms=0; columnCache={}; editingItem=null; };
+const writes=()=>calls.filter(u=>u.endsWith('/rows/add')).length;
+const old=new Date(Date.now()-600000);
+
+// Excel did write it, only the answer was lost
+reset(); mode='late'; queue=[row('Cash',1),row('Cash',2),row('Credit',3)]; await syncQueue(); await settle();
+ok(queue.length===0 && writes()===2 && sheets.CashTable.length===2 && sheets.CreditTable.length===1,'answer lost but rows are in Excel → leave the queue on their own, written once');
+ok(toasts.at(-1)==='✓ 3 confirmed in Excel','…and says so');
+// It never arrived
+reset(); mode='lost'; queue=[row('Cash',1)]; await syncQueue(); await settle();
+ok(queue.length===1 && queue[0].uncertain && !queue[0].absent && timers.some(t=>t.fn===checkUnconfirmed && t.ms===20000),'just sent and not in Excel yet → no verdict, looks again in 20 s');
+queue[0].sentAt=nowStamp(old); await checkUnconfirmed();
+ok(queue.length===1 && queue[0].uncertain && queue[0].absent && writes()===1,'still missing after 2 minutes → marked not in Excel, NOT resent');
+renderQueueReview(); ok(g('queue-list').innerHTML.includes('not in Excel') && !g('queue-list').innerHTML.includes('title="Edit"'),'list says so; no edit button on a ⚠ row');
+await syncQueue(); ok(writes()===1,'Sync alone does not send it');
+mode=''; confirmQueueItem(0); ok(confirms===0 && !queue[0].uncertain && !queue[0].absent && !queue[0].sentAt,'your tap on send releases it, without the "did you check" question');
+await syncQueue(); ok(queue.length===0 && sheets.CashTable.length===1,'next sync writes it once');
+// Turned up after all
+reset(); const s1=nowStamp(old); queue=[{...row('Cash',1),uncertain:true,absent:true,sentAt:s1}]; sheets.CashTable=[['','','','','','','2026-12-21T10:00:00-06:00',s1]]; await checkUnconfirmed();
+ok(queue.length===0,'marked missing but appears later → cleared');
+// App closed mid-request: the stamp is on the phone before the request leaves
+reset(); let saved=null; const f0=global.fetch; global.fetch=async(u,o)=>{ if(String(u).endsWith('/rows/add')) saved=JSON.parse(store.cf_queue); return f0(u,o); };
+queue=[row('Cash',1)]; await syncQueue(); global.fetch=f0; ok(saved[0].sending===true && saved[0].sentAt===sheets.CashTable[0][7],'sent time saved before sending, same as Uploaded in Excel');
+// Both times must match, in the same table
+reset(); queue=[{...row('Cash',1),uncertain:true,sentAt:s1}]; sheets.CashTable=[['','','','','','','2026-12-21T09:59:59-06:00',s1],['','','','','','','2026-12-21T10:00:00-06:00','other']]; sheets.CreditTable=[['','','','','','','2026-12-21T10:00:00-06:00',s1]]; await checkUnconfirmed();
+ok(queue.length===1 && queue[0].absent,'only one of the two times, or another table → not a match');
+// Can't tell → stays as it was
+for (const [label,set] of [['Excel refuses the read',()=>{mode='noread';}],['no Uploaded column',()=>{COLS.CashTable=['Date','Cost','Inputted'];}],['sign-in expired',()=>{silentFail=true;}]]) {
+  reset(); queue=[{...row('Cash',1),uncertain:true,sentAt:s1}]; set(); await checkUnconfirmed();
+  ok(queue.length===1 && queue[0].uncertain && !queue[0].absent && redirects===0,label+' → stays ⚠, never claims it is missing, no sign-in page'); COLS.CashTable=ALL; silentFail=false; }
+reset(); queue=[{...row('Cash',1),uncertain:true}]; await checkUnconfirmed(); ok(calls.length===0 && queue.length===1,'⚠ from an older version (no sent time) → left for you, no requests');
+reset(); queue=[row('Cash',1)]; await checkUnconfirmed(); ok(calls.length===0,'nothing ⚠ → no requests');
+for (const [label,on,off] of [['offline',()=>{navigator.onLine=false;},()=>{navigator.onLine=true;}],['mid-sync',()=>{isSyncing=true;},()=>{isSyncing=false;}]]) {
+  reset(); queue=[{...row('Cash',1),uncertain:true,sentAt:s1}]; on(); await checkUnconfirmed(); off(); ok(calls.length===0 && queue.length===1,label+' → no check'); }
+// Things that change while Excel is answering
+reset(); queue=[{...row('Cash',1),uncertain:true,sentAt:s1}]; hook=()=>{queue=[];}; await checkUnconfirmed(); ok(queue.length===0 && !toasts.length,'deleted meanwhile → nothing happens');
+reset(); queue=[{...row('Cash',1),uncertain:true,sentAt:s1}]; hook=()=>{isSyncing=true;}; await checkUnconfirmed(); isSyncing=false; ok(!queue[0].absent,'a sync started meanwhile → no change now');
+reset(); const other=row('Cash',9); queue=[{...row('Cash',1),uncertain:true,sentAt:s1},other]; editingItem=other; await checkUnconfirmed(); ok(!queue[0].absent && editingItem===other && timers.some(t=>t.ms===20000),'an edit is open → waits, the edit is untouched'); editingItem=null;
+// No editing a row that may already be in Excel
+reset(); queue=[{...row('Cash',1),uncertain:true,sentAt:s1}]; toggleQueueEdit(0); ok(editingItem===null && toasts.at(-1).includes('⚠'),'⚠ row can’t be edited');
+queue=[{sheet:'Credit',hsaLinked:{cost:-5},group:{id:'g',i:1,n:2},payload:{...row('Credit',5).payload,category:'Health'}},{sheet:'Cash',hsa:true,uncertain:true,sentAt:s1,group:{id:'g',i:2,n:2},payload:row('Cash',-5).payload}]; toggleQueueEdit(0); ok(editingItem===null,'nor an expense whose linked row is ⚠');
+// Direct send
+reset(); queueMode=false; mode='late'; await commitRows([row('Cash',1)],'x'); await settle(); queueMode=true; ok(queue.length===0 && sheets.CashTable.length===1,'queue mode off: same check, written once');
+  },
 };
 
 (async () => {
   let passed = 0, failed = 0;
+  const connects = "'self' https://graph.microsoft.com https://login.microsoftonline.com https://login.live.com";
+  const cspOk = CSP['connect-src'] === connects && CSP['default-src'] === "'none'" && CSP['script-src'] === "'self' 'unsafe-inline'"
+    && html.indexOf('Content-Security-Policy') < html.indexOf('<script');
+  cspOk ? passed++ : failed++;
+  console.log(`${cspOk ? '✓' : '✗'} Browser rule: data connections only to this site and Microsoft`);
   for (const [name, suite] of Object.entries(SUITES)) {
     const ctx = vm.createContext({ console, setTimeout, clearTimeout, setImmediate });
     let p = 0, f = 0, crash = null;

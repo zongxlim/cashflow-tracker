@@ -2,6 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
+<!-- The browser enforces this: data connections only to this site and Microsoft; fonts from Google; nothing else loads -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://graph.microsoft.com https://login.microsoftonline.com https://login.live.com; frame-src 'self' https://login.microsoftonline.com https://login.live.com; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -651,7 +653,7 @@ async function loadConfig(manual) {
   if (!manual && Date.now() - configLoadedAt < 600000) return false; // at most every 10 minutes on its own
   configLoadedAt = Date.now();
   let token;
-  try { token = (await msalInstance.acquireTokenSilent({ scopes: ['Files.ReadWrite'], account: msalInstance.getAllAccounts()[0] })).accessToken; }
+  try { token = await silentToken(); }
   catch (e) { configLoadedAt = 0; return stop('Sign in again, then reload'); }
   const parse = { settings: parseSettings, favorites: parseFavorites, categories: parseCategories };
   const next = { ...config, missing: [] };
@@ -784,7 +786,7 @@ function initMsal() {
       accessToken = res.accessToken;
       updateAuthUI(true, res.account.username);
       showToast('Signed in', 'success');
-      warmUp(); loadConfig();
+      warmUp(); loadConfig(); checkUnconfirmed();
     } else {
       const accounts = msalInstance.getAllAccounts();
       if (accounts.length > 0) silentLogin(accounts[0]);
@@ -797,7 +799,7 @@ async function silentLogin(account) {
     const res = await msalInstance.acquireTokenSilent({ scopes: ['Files.ReadWrite'], account });
     accessToken = res.accessToken;
     updateAuthUI(true, account.username);
-    warmUp(); loadConfig();
+    warmUp(); loadConfig(); checkUnconfirmed();
   } catch (e) { /* needs interactive */ }
 }
 
@@ -815,6 +817,12 @@ async function logout() {
   if (busySending()) return showToast('Wait for sync to finish', 'error');
   if (!msalInstance) return;
   msalInstance.logoutRedirect();
+}
+
+// For background reads: a token without ever showing a sign-in page (throws if that isn't possible)
+async function silentToken() {
+  const res = await msalInstance.acquireTokenSilent({ scopes: ['Files.ReadWrite'], account: msalInstance.getAllAccounts()[0] });
+  return (accessToken = res.accessToken);
 }
 
 async function getToken() {
@@ -887,6 +895,14 @@ async function fetchColumns(base, tableName, token) {
 
 // Concurrent callers for the same table share one request
 const columnPending = {};
+// Every value in one column of a table (null if Excel says no)
+async function readColumn(base, tableName, name, token) {
+  const res = await fetch(`${base}/tables/${encodeURIComponent(tableName)}/columns/${encodeURIComponent(name)}/dataBodyRange?$select=values`, { headers: { 'Authorization': `Bearer ${token}` } });
+  if (!res.ok) return null;
+  const { values } = await res.json();
+  return values ? values.map(r => r[0]) : null;
+}
+
 function getTableColumns(tableName) {
   if (columnCache[tableName]) return Promise.resolve(columnCache[tableName]);
   if (!columnPending[tableName]) columnPending[tableName] = loadTableColumns(tableName).finally(() => delete columnPending[tableName]);
@@ -918,15 +934,14 @@ async function warmUp() {
   if (!accounts.length || !base || !tables.length) return;
   lastWarmUp = Date.now();
   try {
-    const { accessToken: token } = await msalInstance.acquireTokenSilent({ scopes: ['Files.ReadWrite'], account: accounts[0] });
-    accessToken = token;
+    const token = await silentToken();
     await Promise.all(tables.map(async t => {
       const { cols } = await fetchColumns(base, t, token);
       if (cols && !busySending()) columnCache[t] = cols; // never swap columns mid-sync
     }));
   } catch (e) { /* warm-up is optional */ }
 }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { warmUp(); loadConfig(); } });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { warmUp(); loadConfig(); checkUnconfirmed(); } });
 
 // Keeps the workbook open for the length of a sync so Excel doesn't reopen it for every request.
 // If it can't be opened, the sync still works (just without the speed-up).
@@ -998,7 +1013,7 @@ async function addRowsToExcel(sheetKey, payloads, onBeforeSend, sessionId) {
   const headers = { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' };
   if (sessionId) headers['workbook-session-id'] = sessionId;
   let res;
-  if (onBeforeSend) onBeforeSend();
+  if (onBeforeSend) onBeforeSend(uploaded);
   writesInFlight++;
   try {
     res = await fetch(`${base}/tables/${encodeURIComponent(tableName)}/rows/add`, { method: 'POST', headers, body: JSON.stringify({ values }) });
@@ -1237,7 +1252,7 @@ let editNegative = false;
 function renderQueueReview() {
   const el = document.getElementById('queue-list');
   const syncBtn = document.getElementById('btn-sync-all');
-  if (editingItem && !queue.includes(editingItem)) editingItem = null; // synced or deleted meanwhile
+  if (editingItem && (!queue.includes(editingItem) || editingItem.uncertain)) editingItem = null; // synced, deleted or ⚠ meanwhile
   if (queue.length === 0) {
     el.innerHTML = '<div class="queue-empty">No pending transactions</div>';
     syncBtn.disabled = true;
@@ -1259,10 +1274,11 @@ function renderQueueReview() {
       <div class="qi-left">
         <div class="qi-venue">${escHtml(p.venue || '—')}${p.activities ? ' · ' + escHtml(p.activities) : ''}</div>
         <div class="qi-meta">${meta}${item.group ? ` · 🔗 ${item.group.i} of ${item.group.n}` : ''}</div>
-        ${item.uncertain ? '<div class="qi-meta" style="color:#fb923c;">⚠ Excel did not confirm this, so it may already be there. Check Excel, then ✕ if it is there or send if not.</div>' : ''}
+        ${item.uncertain ? `<div class="qi-meta" style="color:#fb923c;">${item.absent ? '⚠ Interrupted, and not in Excel. Tap send to include it in the next sync.'
+          : `⚠ Excel did not confirm this, so it may already be there. ${item.sentAt ? 'The app will check. If this stays, look in Excel:' : 'Check Excel:'} ✕ if it is there, send if not.`}</div>` : ''}
       </div>
       <div class="qi-amount">${sign}${display}</div>
-      <button class="qi-delete" style="color:var(--accent);font-size:12px;" onclick="toggleQueueEdit(${i})" title="Edit">${editing ? 'close' : 'edit'}</button>
+      ${item.uncertain ? '' : `<button class="qi-delete" style="color:var(--accent);font-size:12px;" onclick="toggleQueueEdit(${i})" title="Edit">${editing ? 'close' : 'edit'}</button>`}
       ${item.uncertain ? `<button class="qi-delete" style="color:var(--accent);" onclick="confirmQueueItem(${i})" title="Not in Excel — send it">send</button>` : ''}
       <button class="qi-delete" onclick="deleteQueueItem(${i})" title="Delete">✕</button>
     </div>${editing ? queueEditForm(item) : ''}</div>`;
@@ -1303,6 +1319,9 @@ function queueEditForm(item) {
 function toggleQueueEdit(idx) {
   if (isSyncing) return showToast('Wait for sync to finish', 'error');
   const item = queue[idx];
+  // A ⚠ row may already be in Excel as it was sent, so it (or an expense linked to it) can't change until that's settled
+  const link = item && hsaLinkOf(item);
+  if (item && (item.uncertain || (link && link.uncertain))) return showToast('Settle the ⚠ row first (send or ✕)', 'error');
   editingItem = !item || item === editingItem ? null : item;
   if (editingItem) editNegative = parseFloat(editingItem.payload.cost) < 0;
   renderQueueReview();
@@ -1428,13 +1447,58 @@ window.addEventListener('beforeunload', e => {
   if (busySending()) { e.preventDefault(); e.returnValue = ''; }
 });
 
+// Looks for ⚠ rows in Excel by the Uploaded + Inputted times they were sent with. Found → they leave the queue.
+// Not found → marked "not in Excel", and it's still you who taps send: nothing is ever resent on its own.
+// Excel can still be working on a recent request, so a row only counts as missing 2 minutes after it was sent.
+const UNCONFIRMED_WAIT = 120000;
+let checkingExcel = false, recheckTimer = null;
+async function checkUnconfirmed() {
+  const items = queue.filter(i => i.uncertain && i.sentAt);
+  const base = workbookBase();
+  if (!items.length || checkingExcel || busySending() || !navigator.onLine || !base || !msalInstance || !msalInstance.getAllAccounts().length) return;
+  checkingExcel = true;
+  clearTimeout(recheckTimer);
+  const found = [], absent = [];
+  let waiting = false;
+  try {
+    const token = await silentToken();
+    for (const sheet of new Set(items.map(i => i.sheet))) {
+      const table = tableFor(sheet);
+      const cols = (table && await getTableColumns(table)) || [];
+      const names = ['uploaded', 'inputted'].map(n => cols.find(c => c.toLowerCase() === n));
+      if (names.some(n => !n)) continue; // can't tell: stays ⚠ for you to check
+      const [up, inp] = await Promise.all(names.map(n => readColumn(base, table, n, token)));
+      if (!up || !inp) continue;
+      const inExcel = new Set(up.map((u, k) => `${u}|${inp[k]}`));
+      items.filter(i => i.sheet === sheet).forEach(i => {
+        if (inExcel.has(`${i.sentAt}|${i.payload.inputted}`)) found.push(i);
+        else if (Date.now() - new Date(i.sentAt) >= UNCONFIRMED_WAIT) absent.push(i);
+        else waiting = true;
+      });
+    }
+  } catch (e) { /* couldn't check now: they stay ⚠ */ }
+  checkingExcel = false;
+  if (busySending()) return; // a sync started meanwhile; it checks again when it ends
+  if (editingItem) { recheckTimer = setTimeout(checkUnconfirmed, 20000); return; } // don't redraw the list under an open edit
+  // Something may have been deleted or un-flagged while Excel was answering
+  const still = list => list.filter(i => queue.includes(i) && i.uncertain);
+  const gone = still(found), missing = still(absent).filter(i => !i.absent);
+  gone.forEach(i => queue.splice(queue.indexOf(i), 1));
+  missing.forEach(i => (i.absent = true));
+  if (gone.length || missing.length) { saveQueue(); renderQueueReview(); }
+  if (gone.length) refreshBalances();
+  if (missing.length) showToast(`${missing.length} interrupted, not in Excel — tap send in pending`, 'error');
+  else if (gone.length) showToast(`✓ ${gone.length} confirmed in Excel`, 'success');
+  if (waiting || queue.some(i => i.uncertain && i.sentAt && !items.includes(i))) recheckTimer = setTimeout(checkUnconfirmed, 20000);
+}
+
 function confirmQueueItem(idx) {
   // Mid-sync the list on screen can be out of step with the queue, so the wrong row could be un-flagged
   if (isSyncing) return showToast('Wait for sync to finish', 'error');
   const item = queue[idx];
   if (!item || !item.uncertain) return;
-  if (!confirm('Only do this if you checked Excel and this row is NOT there. Send it on the next sync?')) return;
-  delete item.uncertain;
+  if (!item.absent && !confirm('Only do this if you checked Excel and this row is NOT there. Send it on the next sync?')) return;
+  delete item.uncertain; delete item.absent; delete item.sentAt;
   saveQueue();
   renderQueueReview();
 }
@@ -1470,8 +1534,9 @@ async function syncQueue() {
   for (const batch of batches) {
     if (authBlocked) break; // signed out / session expired: stop, nothing else can go through
     let status;
-    // "sending" is saved just before the request: if the app closes mid-request, these get flagged for review
-    const markSending = () => { batch.items.forEach(i => (i.sending = true)); saveQueue(); };
+    // "sending" is saved just before the request: if the app closes mid-request, these get flagged and checked
+    // against Excel later. sentAt = what this request writes in Uploaded, so its rows can be recognised there
+    const markSending = stamp => { batch.items.forEach(i => { i.sending = true; i.sentAt = stamp; }); saveQueue(); };
     try { status = await addRowsToExcel(batch.sheet, batch.items.map(i => i.payload), markSending, sessionId); }
     catch (e) { status = batch.items[0].sending ? 'unsure' : 'failed'; }
     batch.items.forEach(i => delete i.sending);
@@ -1489,9 +1554,10 @@ async function syncQueue() {
   if (authBlocked) showToast('Sign-in expired — sign in, then sync again', 'error');
   else if (failedCount === 0 && unsureCount === 0) showToast('✓ All synced', 'success');
   else showToast([
-    unsureCount && `⚠ ${unsureCount} not confirmed — check Excel, then review pending`,
+    unsureCount && `⚠ ${unsureCount} not confirmed — see pending`,
     failedCount && `${failedCount} failed — tap to retry`
   ].filter(Boolean).join(' · '), 'error');
+  if (!authBlocked) checkUnconfirmed();
 }
 
 window.addEventListener('online', () => { if (!queueMode && queue.some(i => !i.uncertain)) { showToast('Back online — syncing…', 'success'); setTimeout(syncQueue, 1000); } });
@@ -1515,7 +1581,7 @@ async function commitRows(rows, label) {
   const batches = batchBySheet(rows);
   for (let b = 0; b < batches.length; b++) {
     let status, sent = false;
-    try { status = await addRowsToExcel(batches[b].sheet, batches[b].items.map(r => r.payload), () => (sent = true)); }
+    try { status = await addRowsToExcel(batches[b].sheet, batches[b].items.map(r => r.payload), stamp => { sent = true; batches[b].items.forEach(r => (r.sentAt = stamp)); }); }
     catch (e) { status = sent ? 'unsure' : 'failed'; }
     if (status !== 'ok') {
       // Definite failure on the first table: nothing was written, keep the form so you can retry
@@ -1528,8 +1594,9 @@ async function commitRows(rows, label) {
       rest.forEach(r => queue.push(r)); saveQueue();
       if (added > 0) setTimeout(refreshBalances, 1000);
       showToast(status === 'unsure'
-        ? '⚠ Excel didn\'t confirm — check Excel, then review pending'
+        ? '⚠ Excel didn\'t confirm — see pending'
         : `✓ ${added} added, ${rest.length} queued`, status === 'unsure' ? 'error' : 'success');
+      if (status === 'unsure') checkUnconfirmed();
       return true;
     }
   }
@@ -1807,9 +1874,7 @@ async function getFutureSums(sheetKey) {
   if (names.some(n => !n)) return null;
   const token = await getToken();
   if (!token) return null;
-  const get = name => fetch(`${base}/tables/${encodeURIComponent(tableName)}/columns/${encodeURIComponent(name)}/dataBodyRange?$select=values`, { headers: { 'Authorization': `Bearer ${token}` } })
-    .then(r => (r.ok ? r.json() : null)).then(j => (j && j.values ? j.values.map(x => x[0]) : null));
-  const [dates, methods, costs] = await Promise.all(names.map(get));
+  const [dates, methods, costs] = await Promise.all(names.map(n => readColumn(base, tableName, n, token)));
   if (!dates || !methods || !costs) return null;
   const t = new Date(); const today = excelSerial(t.getFullYear(), t.getMonth() + 1, t.getDate());
   const cutoff = monthEndSerial();
