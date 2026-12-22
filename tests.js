@@ -826,7 +826,7 @@ await start([[2026,8],[2026,9]],[2026,10]); fail.fill=true; await startNewMonth(
 ok(grid[4].every(c=>c==='') && JSON.stringify(grid[6].slice(1,3))==='[2026,10]' && toasts.some(t=>t.includes('blank row was added')) && busySending()===false && calls.some(c=>c.u.endsWith('/closeSession')),'fill refused after the insert → says a blank row was added and how to fix it; last row not relabelled'); fail={};
 
 // 7. While the sheet is changing, entries queue and Sync waits
-changingSheet=true; toasts=[]; await syncQueue(); ok(toasts.some(t=>t.includes('new month')),'Sync waits'); 
+changingSheet=true; toasts=[]; await syncQueue(); ok(toasts.some(t=>t.includes('being updated')),'Sync waits'); 
 ok(busySending()===true,'counts as busy'); changingSheet=false;
   },
 
@@ -954,16 +954,22 @@ let worst='';
 for (let trial=0; trial<25; trial++) { sheet=[]; queue=[]; trips=[]; await loadTrips();
   const add=async(cost,local,category)=>{ queue.push({sheet:'Cash',payload:{sub2:T,currency:'MYR',cost,local,category,inputted:'t'+Math.random()}}); if(rnd()<.2){ await syncQueue(); if(rnd()<.5) await loadTrips(); } };
   const u1=cents(100+rnd()*1500), u2=cents(20+rnd()*300); await add(u1,-cents(300+rnd()*7000),'');
-  for(let k=0;k<40;k++){ if(k===20) await add(u2,-cents(50+rnd()*900),''); const l=tripLeft(trips[0]); const n=k===30?-cents(rnd()*5):cents(l.local*rnd()*.15); if(n) await add(tripUsd(l,n),n,'F&D'); }
-  const l=tripLeft(trips[0]); await add(tripUsd(l,l.local),l.local,'F&D'); await syncQueue(); const e=left(T);
+  for(let k=0;k<40;k++){ if(k===20) await add(u2,-cents(50+rnd()*900),''); const l=tripLeft(trips[0]); const n=k===30?-cents(rnd()*5):cents(l.local*rnd()*.15); if(n) await add(tripUsd(trips[0],n),n,'F&D'); }
+  const l=tripLeft(trips[0]); await add(tripUsd(trips[0],l.local),l.local,'F&D'); await syncQueue(); const e=left(T);
   const spent=cents(sheet.reduce((s,r)=>s+(at(r,'Category')?at(r,'Cost'):0),0)); if(e.local!==0||e.usd!==0||spent!==cents(u1+u2)) worst=JSON.stringify([trial,e,spent,u1+u2]); }
 ok(worst==='','25 made-up trips of 43 rows: local 0, USD 0.00, spending = dollars paid, every time '+worst);
 
 // Rules
 sheet=[]; queue=[]; trips=[]; await loadTrips(); await convert('to','100.00','400.00'); const n0=queue.length;
-await spend('10.00','F&D','Cash',''); ok(queue.length===n0 && toasts.at(-1).includes('one of your accounts'),'an account as Method → blocked (would count twice)');
+let asked='', yes=false; global.confirm=m=>{asked=m;return yes;}; const l0=JSON.stringify(tripLeft(trips[0]));
+await spend('10.00','F&D','Venmo',''); ok(queue.length===n0 && asked.includes('$10.00 from Venmo'),'a dollar account while on a trip → asks; Cancel → nothing added');
+yes=true; await spend('10.00','F&D','Venmo',''); ok(queue.length===n0+1 && queue.at(-1).payload.cost===10 && queue.at(-1).payload.sub2===T && queue.at(-1).payload.currency===undefined && JSON.stringify(tripLeft(trips[0]))===l0,'OK → plain USD, tagged with the trip, trip cash untouched'); queue.pop();
+await spend('10.00','F&D','__other__',T); ok(queue.length===n0 && toasts.at(-1).includes('not a Method'),'the trip name as Method → blocked (the sheet would read it as an account)');
 await spend('10.00',''); ok(queue.length===n0 && toasts.at(-1).includes('category'),'no category → blocked');
-await spend('400.01'); ok(queue.length===n0 && toasts.at(-1).includes('Only MYR 400.00'),'more than what is left → blocked');
+global.confirm=m=>{asked0=m;return ok0;}; var asked0='', ok0=false; await spend('400.01'); ok(queue.length===n0 && asked0.includes('Only MYR 400.00'),'more than what is left → asks; Cancel → nothing');
+{ ok0=true; const q0=[...queue]; await spend('500.00'); ok(queue.at(-1).payload.cost===125 && JSON.stringify(tripLeft(trips[0]))==='{"local":-100,"usd":-25}','OK → logged at the average, shows as minus'); g('f-cost').value='1'; renderTrip(); ok(g('trip-bar').innerHTML.includes('MYR −100.00') && !g('trip-bar').innerHTML.includes('add up'),'minus on both sides is not an error');
+await convert('to','60.00','200.00'); const l=tripLeft(trips[0]); await spend(l.local.toFixed(2)); ok(l.local===100 && l.usd===35 && JSON.stringify(tripLeft(trips[0]))==='{"local":0,"usd":0}','missing conversion added later → still ends at 0 and $0.00');
+await spend('10.00'); ok(queue.at(-1).payload.cost===3.5,'everything spent, one more purchase → last known rate'); queue=q0; }
 g('f-sub2').value='Wedding'; await spend('10.00'); ok(queue.length===n0 && toasts.at(-1).includes('Sub2'),'another Sub2 → asks'); resetForm();
 costNegative=true; await spend('10.00'); ok(queue.at(-1).payload.local===-10 && queue.at(-1).payload.cost===-2.5,'refund → both negative');
 g('f-cost').value='44'; renderTripUsd(); ok(g('trip-usd').textContent==='= $0.11','live USD under the cost, same typing rule (44 → 0.44)');
@@ -980,9 +986,14 @@ sheet=[]; queue=[]; trips=[]; await loadTrips(); await convert('to','100.00','40
 sheet.forEach(r=>{r[COLS.indexOf('Uploaded')]='earlier';}); await spend('40.00'); mode='lost'; await syncQueue(); await settle(); mode=''; sheet.length=1; await loadTrips(); ok(queue[0].uncertain && tripLeft(trips[0]).local===360,'⚠ row still counts; Excel not re-read until it is settled');
 // A read that started before a sync finished is dropped
 queue=[]; trips=[]; await loadTrips(); hook=()=>{ tripEpoch++; trips[0].local=1; }; await loadTrips(); hook=null; ok(trips[0].local===1,'older read never overwrites newer figures');
+// Figures that can't be right are never used
+trips=[{name:T,currency:'MYR',local:400,usd:-100}]; tripName=T; queue=[]; await spend('10.00'); ok(!queue.length && toasts.at(-1).includes('add up') && g('trip-bar').innerHTML.includes('add up'),'negative USD left (wrong sign in Excel) → blocked and shown');
+trips=[{name:T,currency:'MYR',local:400,usd:0}]; await spend('10.00'); ok(!queue.length,'money left but $0 → blocked'); trips=[{name:T,currency:'IDR',local:50,usd:0,rate:0.00006}]; ok(tripBroken(trips[0])==='','a few coins worth less than a cent → fine');
+trips=[{name:T,currency:'MYR',local:400,usd:100}]; global.confirm=m=>{asked=m;return yes;}; yes=false; asked=''; await convert('to','400.00','100.00'); ok(!queue.length && asked.includes('on average'),'swapped amounts → asks first'); await convert('to','52.00','200.00'); ok(queue.length===1,'a normal rate → no question'); queue=[]; yes=true;
 // Correction made in Excel is picked up
 sheet=[]; trips=[]; await loadTrips(); await convert('to','100.00','400.00'); await syncQueue(); sheet[0][COLS.indexOf('Cost')]=104; await loadTrips(); await spend('400.00'); ok(queue.at(-1).payload.cost===104,'fee added later in Excel → next entry uses it');
 // Another workbook
+queue=[{sheet:'Cash',payload:{cost:1}}]; g('cfg-file-path').value='b.xlsx'; saveConfig(); ok(store.cf_file_path==='a.xlsx' && toasts.at(-1).includes('other workbook'),'pending rows → can’t switch files, so a test row never lands in the real one'); queue=[];
 g('cfg-file-path').value='b.xlsx'; list=null; saveConfig(); ok(trips.length===0 && !store.cf_trips,'other file → trips dropped');
   },
 
@@ -1019,10 +1030,18 @@ ok(p.sub2===T && p.cost===48 && p.method===PB && JSON.stringify(tripLeft(trips[0
 await spend('40.00','__other__','F&D','friend'); ok(queue.at(-1).payload.cost===10 && tripLeft(trips[0]).local===360 && tripLeft(trips[1]).local===9750,'cash spend: trip cash only');
 applyFav(0); if(currentSheet!=='Cash') switchSheet('Cash'); resetForm();
 await syncQueue(); const agree=()=>[0,1].every(i=>{const l=left(trips[i].name); return l.local===trips[i].local && l.usd===trips[i].usd;}); ok(queue.length===0 && agree() && balance()===9750,'after sync Excel and the phone agree; PB balance is in MYR');
+// ATM: PB → trip cash, and back
+{ const c0=tripLeft(trips[0]), p0=tripLeft(trips[1]), chk=()=>cents(sheet.reduce((s,r)=>s+(at(r,'Method')==='Checking'?at(r,'Cost'):0),0)), k0=chk(), sp=()=>cents(sheet.reduce((s,r)=>s+(at(r,'Category')?at(r,'Cost'):0),0)), s0=sp();
+tripName=T; g('f-method').value=''; onMethodChange(); openConvert(); ok(g('x-account').innerHTML.includes(PB),'PB is offered as a source of trip cash');
+g('x-dir').value='to'; g('x-account').value=PB; g('x-usd').value=''; g('x-local').value='300.00'; renderConvert(); ok(g('x-usd').disabled && g('x-usd').value===fmtMoney(tripUsd(trips[1],300)),'the USD is worked out, not typed'); await commitConvert();
+const [o,i]=queue.map(q=>q.payload); ok(o.method===PB && o.local===300 && o.sub2==='' && i.method==='' && i.local===-300 && i.sub2===T && o.cost===i.cost && !o.category && !i.category,'two rows: PB down, trip cash up, same USD, no category');
+await syncQueue(); ok(agree() && trips[1].local===cents(p0.local-300) && trips[0].local===cents(c0.local+300) && cents(trips[0].usd+trips[1].usd)===cents(c0.usd+p0.usd) && chk()===k0 && sp()===s0 && balance()===trips[1].local,'both agree with Excel; no dollars gained, lost, spent or taken from Checking');
+openConvert(); g('x-dir').value='back'; g('x-account').value=PB; g('x-local').value='300.00'; await commitConvert(); await syncQueue(); ok(agree() && trips[1].local===p0.local && trips[0].local===c0.local && cents(trips[0].usd+trips[1].usd)===cents(c0.usd+p0.usd),'paying it back into PB works the same way');
+openConvert(); g('x-dir').value='to'; g('x-account').value=PB; g('x-local').value='99999.00'; await commitConvert(); ok(!queue.length && toasts.at(-1).includes('left in '+PB),'more than PB holds → refused'); tripName=''; }
 // Moving money in and out
 g('f-method').value=PB; onMethodChange(); await convert('to','500.00','2100.00'); ok(queue.length===2 && queue[0].payload.method==='Checking' && queue[0].payload.cost===500 && queue[0].payload.currency===undefined && queue[1].payload.method===PB && queue[1].payload.cost===-500 && queue[1].payload.local===-2100 && queue.every(q=>!q.payload.category),'add money: Checking down, PB up, no category');
 toggleQueueEdit(0); ok(editingItem===null,'neither half editable'); deleteQueueItem(0); ok(queue.length===0,'deleted together');
-g('f-method').value=PB; onMethodChange(); await convert('to','500.00','2100.00'); const w=tripUsd(tripLeft(trips[1]),1000); g('f-method').value=PB; onMethodChange(); await convert('back','230.00','1000.00'); const L3=queue.slice(-3).map(q=>q.payload);
+g('f-method').value=PB; onMethodChange(); await convert('to','500.00','2100.00'); const w=tripUsd(trips[1],1000); g('f-method').value=PB; onMethodChange(); await convert('back','230.00','1000.00'); const L3=queue.slice(-3).map(q=>q.payload);
 ok(L3[0].cost===-230 && L3[1].cost===w && L3[1].local===1000 && L3[2].cost===cents(w-230) && L3[2].category==='Travel' && L3[2].method==='','change back: Checking up, PB down, difference as Travel');
 await syncQueue(); ok(agree() && balance()===10850,'still agrees');
 g('f-method').value=PB; onMethodChange(); const all=tripLeft(trips[1]); await spend(String(all.local.toFixed(2)),PB); await syncQueue(); ok(JSON.stringify(left(PB))==='{"local":0,"usd":0}' && balance()===0,'spent to the last sen → 0 and $0.00');
@@ -1034,6 +1053,51 @@ queue=[{sheet:'Cash',payload:{date:'2027-01-01',venue:'V',method:'Checking',cate
 const f=new Date(); f.setDate(f.getDate()+5); const fs=excelSerial(f.getFullYear(),f.getMonth()+1,f.getDate()); sheet=[[46000,PB,'','',-2400,null,-10000,'MYR','',''],[fs,PB,'F&D','',24,null,100,'MYR','','']]; reads=[]; let fut=await getFutureSums('Cash'); ok(fut.sums['pb (myr)']===100 && reads.includes('Local'),'future PB row counted in MYR, not USD');
 sheet=[[46000,PB,'','',-2400,null,-10000,'MYR','','']]; reads=[]; await getFutureSums('Cash'); ok(!reads.includes('Local'),'no future PB row → no extra read');
 ok(renderBalCard(PB,9750).includes('>9,750.00<') && renderBalCard('Checking',5).includes('$5.00'),'PB shown without a dollar sign');
+  },
+
+  'Events: Sub2 list + adding from the phone': async () => {
+let toasts=[]; showToast=m=>toasts.push(m); global.setTimeout=()=>0; const g=id=>document.getElementById(id); renderHistory=()=>{};
+g('balance-section').style.display='none'; g('analysis-section').style.display='none';
+store.cf_file_path='a.xlsx'; store.cf_table_cash='CashTable'; msalInstance={getAllAccounts:()=>[{}],acquireTokenSilent:async()=>({accessToken:'tok'})};
+let fill=true, T={}, posts=[], failOn='', drop='', busy=[];
+const fresh=()=>{ T={ EventsSub2:[['Events (Sub2)'],['Fair 2025'],['Concert'],['']], EventsTable:[['Event','First date','Pay','Total Spending'],['Fair 2025',1,0,5],['Concert',2,0,9]], EventsLocalTable:[['Event','Currency','Local left','USD left','Done']] }; posts=[]; failOn=''; drop=''; newEvents=[]; events=[]; trips=[]; tripName=''; queue=[]; toasts=[]; delete store.cf_new_events; };
+global.fetch=async(url,opt={})=>{ const u=decodeURIComponent(url), r=(s,b)=>({ok:s<300,status:s,json:async()=>b}); if(u.endsWith('Session')) return r(201,{id:'S'}); const tn=(u.match(/tables\/([^/]+)\//)||[])[1];
+  if(!T[tn]) return r(404,{}); if(u.includes('/range?')) return r(200,{values:T[tn]});
+  if(u.endsWith('/rows/add')) { busy.push(busySending()); if(failOn===tn) return r(400,{error:{message:'cells would shift'}}); const v=JSON.parse(opt.body).values[0]; if(v.length!==T[tn][0].length) throw new Error('width'); posts.push(tn); T[tn].push(v.map((x,k)=>x===null?(fill&&!(tn==='EventsLocalTable'&&k===4)?0:''):x)); if(drop===tn) throw new Error('dropped'); return r(201,{}); }
+  throw new Error('unexpected '+u); };
+const settle=async()=>{ for(let i=0;i<60;i++) await new Promise(r=>setImmediate(r)); };
+const make=async(n,c='')=>{ g('f-sub2').value='__new__'; onSub2Change(); g('e-name').value=n; g('e-currency').value=c; saveNewEvent(); await settle(); };
+const order=()=>[...g('f-sub2').innerHTML.matchAll(/value="([^"]*)"/g)].map(m=>m[1]).join();
+fresh(); await loadEvents(); ok(order()===',__new__,Concert,Fair 2025','dropdown from EventsSub2, newest first, blanks skipped');
+await make('Malaysia 2027','myr'); ok(posts.join()==='EventsSub2,EventsTable,EventsLocalTable' && T.EventsSub2.at(-1)[0]==='Malaysia 2027' && T.EventsTable.at(-1)[0]==='Malaysia 2027' && T.EventsLocalTable.at(-1).slice(0,2).join()==='Malaysia 2027,MYR','new trip: one entry on the phone → all three tables');
+ok(order().startsWith(',__new__,Malaysia 2027,Concert') && g('f-sub2').value==='Malaysia 2027' && !newEvents.length && trips.length===1 && trips[0].currency==='MYR','first in the list, chosen on the form, ✈ ready');
+ok(busy.every(Boolean) && !busySending(),'sync waits while the tables change');
+posts=[]; await make('Festival'); ok(posts.join()==='EventsSub2,EventsTable' && trips.length===1,'no currency → not a trip');
+posts=[]; await make('  concert '); ok(!posts.length && g('f-sub2').value==='Concert','existing name (any case) → just chosen, no duplicate');
+posts=[]; await make('Concert','THB'); ok(posts.join()==='EventsLocalTable' && trips.some(t=>t.name==='Concert'),'existing event becomes a trip → only the missing row');
+for (const [n,c] of [['',''],['=SUM(A1)',''],['Trip*',''],['Checking',''],['Ok','RINGGIT'.slice(0,2)]]) { posts=[]; const k=newEvents.length; await make(n,c); ok(!posts.length && newEvents.length===k,`refused: "${n}" ${c}`); }
+posts=[]; await make('Dollar trip','usd'); ok(posts.join()==='EventsSub2,EventsTable','USD is not a foreign currency');
+// Offline, then back
+fresh(); await loadEvents(); navigator.onLine=false; await make('Offline trip','JPY'); ok(!posts.length && JSON.parse(store.cf_new_events).length===1 && order().includes('Offline trip') && trips[0].name==='Offline trip','offline: kept on the phone, usable at once');
+navigator.onLine=true; refreshEvents(); await settle(); ok(posts.length===3 && !newEvents.length && trips.length===1,'back online: added by itself');
+// Interruptions never duplicate
+fresh(); await loadEvents(); drop='EventsTable'; await make('Cut off','MYR'); ok(newEvents.length===1 && toasts.at(-1).startsWith('Saved on the phone'),'interrupted → kept'); drop=''; await loadTrips(); ok(trips.some(t=>t.name==='Cut off'),'a reload keeps the trip that Excel lacks');
+await pushNewEvents(); await settle(); ok(['EventsSub2','EventsTable','EventsLocalTable'].every(t=>T[t].filter(r=>r[0]==='Cut off').length===1) && !newEvents.length,'retry adds only what is missing, once each');
+fresh(); await loadEvents(); failOn='EventsSub2'; await make('Blocked'); ok(newEvents.length===1 && toasts.at(-1).includes('cells would shift') && !busySending(),'Excel refuses → kept, reason shown');
+fresh(); delete T.EventsLocalTable; await make('No table','MYR'); ok(!newEvents.length && toasts.at(-1).includes('EventsLocalTable'),'a missing table is named');
+fresh(); await loadEvents(); fill=false; await make('Bare'); fill=true; ok(toasts.at(-1).includes('formulas didn’t fill in EventsTable'),'Excel did not fill the formulas → says which table');
+fresh(); isSyncing=true; await make('Mid sync'); ok(!posts.length && newEvents.length===1,'mid-sync → waits'); isSyncing=false;
+// Returning to the app with both an interrupted sync and an event still to add
+fresh(); store.cf_table_cash='CashTable'; const stamp=nowStamp(new Date(Date.now()-600000)); T.CashTable=[['Inputted','Uploaded'],['a',stamp]];
+const f1=global.fetch; global.fetch=async(url,opt)=>{ const u=decodeURIComponent(url), r=b=>({ok:true,status:200,json:async()=>b}); if(u.includes('CashTable/columns?')||/CashTable\/columns$/.test(u)) return r({value:[{name:'Inputted'},{name:'Uploaded'}]}); const m=u.match(/CashTable\/columns\/([^/]+)\//); if(m) return r({values:[[m[1]==='Inputted'?'a':stamp]]}); return f1(url,opt); };
+queue=[{sheet:'Cash',uncertain:true,sentAt:stamp,payload:{cost:1,inputted:'a'}}]; newEvents=[{name:'Late one',currency:''}]; checkUnconfirmed(); refreshEvents(); await settle(); await settle();
+ok(queue.length===0 && !newEvents.length,'⚠ row still gets checked when an event is being added at the same time'); global.fetch=f1;
+// On the form
+fresh(); await loadEvents(); switchSheet('Credit'); g('f-date').value='2027-03-05'; g('f-cost').value='5.00'; g('f-method').value='WF'; g('f-category').value='F&D'; g('f-sub2').value='Concert'; await submitTransaction(); ok(queue[0].payload.sub2==='Concert','chosen event is saved in Sub2');
+renderSub2('Renamed since'); ok(order().includes('Renamed since') && g('f-sub2').value==='Renamed since','a restored draft keeps an event no longer in the list');
+// Formula not filled down in EventsLocalTable
+T.EventsLocalTable.push(['Concert','THB','','','']); await loadTrips(); toggleTrip(0); switchSheet('Cash'); ok(g('trip-bar').innerHTML.includes('Fill its formulas'),'empty Local left → says so instead of showing 0');
+T.EventsLocalTable=[T.EventsLocalTable[0],['Concert ','THB',50,2,'']]; await loadTrips(); ok(tripBroken(trips[0]).includes('extra space'),'a stray space in the name → says so');
   },
 };
 

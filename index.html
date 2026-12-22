@@ -403,7 +403,7 @@
     <div class="more-toggle" id="more-toggle" onclick="toggleMore()"><span class="arrow">▶</span> More details</div>
     <div class="more-fields" id="more-fields">
       <div class="field-row">
-        <div class="field"><label>Sub2</label><input type="text" id="f-sub2" placeholder="Optional"></div>
+        <div class="field"><label>Sub2 (event)</label><select id="f-sub2" onchange="onSub2Change()"><option value="">— none —</option></select></div>
         <div class="field"><label>Sub3</label><input type="text" id="f-sub3" placeholder="Optional"></div>
       </div>
     </div>
@@ -484,7 +484,7 @@
   <h3>Favorites, categories &amp; Monthly amounts</h3>
   <p class="desc" style="margin-bottom:14px;">These live in your Excel file, in the tables FavTable, CatTable and AppSettings. Edit them there, then reload.</p>
   <div class="bal-note" id="cfg-excel-status"></div>
-  <button class="btn-toggle" onclick="loadConfig(true); loadTrips();">↻ Reload from Excel</button>
+  <button class="btn-toggle" onclick="loadConfig(true); refreshEvents();">↻ Reload from Excel</button>
 
   <div class="divider"></div>
   <p class="desc" style="font-size:10px;">Connection settings and pending entries are kept on this device only. Your data goes only to Microsoft.</p>
@@ -527,6 +527,18 @@
   </div>
 </div>
 
+<datalist id="event-list"></datalist>
+<div class="config-panel" id="event-panel">
+  <button class="config-close" onclick="closePanel('event-panel')">✕ close</button>
+  <h2>New event</h2>
+  <p class="desc" style="margin-bottom:14px;">Added to your event list on the Cat sheet and to the Events sheet. Add a currency only if you'll hold foreign cash on it.</p>
+  <div class="form-body" style="padding:0;">
+    <div class="field"><label>Name</label><input type="text" id="e-name" placeholder="e.g. Malaysia 2027" autocapitalize="words" maxlength="60"></div>
+    <div class="field"><label>Foreign currency</label><input type="text" id="e-currency" placeholder="Optional, 3 letters (MYR)" autocapitalize="characters" maxlength="3"></div>
+    <button class="btn-sync-all" onclick="saveNewEvent()">Add event</button>
+  </div>
+</div>
+
 <div class="config-panel" id="trip-panel">
   <button class="config-close" onclick="closePanel('trip-panel')">✕ close</button>
   <h2>Convert</h2>
@@ -534,7 +546,7 @@
   <div class="form-body" style="padding:0;">
     <div class="field-row">
       <div class="field"><label>Direction</label><select id="x-dir" onchange="renderConvert()"></select></div>
-      <div class="field"><label id="x-account-label">From</label><select id="x-account" onchange="renderConvert()"></select></div>
+      <div class="field"><label id="x-account-label">From</label><select id="x-account" onchange="document.getElementById('x-usd').value = ''; renderConvert()"></select></div>
     </div>
     <div class="field-row">
       <div class="field"><label id="x-usd-label">USD paid</label><input type="text" id="x-usd" inputmode="decimal" placeholder="0.00" onblur="formatMoneyInput(this); renderConvert()"></div>
@@ -819,7 +831,7 @@ function initMsal() {
       accessToken = res.accessToken;
       updateAuthUI(true, res.account.username);
       showToast('Signed in', 'success');
-      warmUp(); loadConfig(); checkUnconfirmed(); loadTrips();
+      warmUp(); loadConfig(); checkUnconfirmed(); refreshEvents();
     } else {
       const accounts = msalInstance.getAllAccounts();
       if (accounts.length > 0) silentLogin(accounts[0]);
@@ -832,7 +844,7 @@ async function silentLogin(account) {
     const res = await msalInstance.acquireTokenSilent({ scopes: ['Files.ReadWrite'], account });
     accessToken = res.accessToken;
     updateAuthUI(true, account.username);
-    warmUp(); loadConfig(); checkUnconfirmed(); loadTrips();
+    warmUp(); loadConfig(); checkUnconfirmed(); refreshEvents();
   } catch (e) { /* needs interactive */ }
 }
 
@@ -974,7 +986,7 @@ async function warmUp() {
     }));
   } catch (e) { /* warm-up is optional */ }
 }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { warmUp(); loadConfig(); checkUnconfirmed(); loadTrips(); } });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { warmUp(); loadConfig(); checkUnconfirmed(); refreshEvents(); } });
 
 // Keeps the workbook open for the length of a sync so Excel doesn't reopen it for every request.
 // If it can't be opened, the sync still works (just without the speed-up).
@@ -1075,6 +1087,7 @@ window.onload = () => {
   switchSheet('Credit');
   renderHistory();
   renderPendingBadge();
+  renderSub2();
   updateQueueModeUI();
   restoreFormDraft();
 
@@ -1346,7 +1359,7 @@ function queueEditForm(item) {
     </div>
     <div class="field-row">
       <div class="field"><label>Sub</label><input type="text" id="q-sub" list="dl-q-sub" value="${v(p.sub)}"><datalist id="dl-q-sub">${opts(allSubs)}</datalist></div>
-      <div class="field"><label>Sub2</label><input type="text" id="q-sub2" value="${v(p.sub2)}"></div>
+      <div class="field"><label>Sub2</label><input type="text" id="q-sub2" list="event-list" value="${v(p.sub2)}"></div>
     </div>
     <div class="field-row">
       <div class="field"><label>Sub3</label><input type="text" id="q-sub3" value="${v(p.sub3)}"></div>
@@ -1550,7 +1563,7 @@ function confirmQueueItem(idx) {
 
 async function syncQueue() {
   if (isSyncing) return;
-  if (changingSheet) return showToast('Wait until the new month is set up', 'error');
+  if (changingSheet) return showToast('Excel is being updated — try again in a moment', 'error');
   const pending = queue.filter(i => !i.uncertain);
   if (pending.length === 0) {
     if (queue.length) showToast('Review the ⚠ items in pending first', 'error');
@@ -1602,7 +1615,7 @@ async function syncQueue() {
     unsureCount && `⚠ ${unsureCount} not confirmed — see pending`,
     failedCount && `${failedCount} failed — tap to retry`
   ].filter(Boolean).join(' · '), 'error');
-  if (!authBlocked) checkUnconfirmed();
+  if (!authBlocked) { checkUnconfirmed(); pushNewEvents(); }
 }
 
 window.addEventListener('online', () => { if (!queueMode && queue.some(i => !i.uncertain)) { showToast('Back online — syncing…', 'success'); setTimeout(syncQueue, 1000); } });
@@ -1676,13 +1689,21 @@ async function submitTransaction() {
   if (trip && sub2 && lc(sub2) !== lc(trip.name)) return showToast(`Sub2 holds the trip name — clear it or turn off ${trip.name}`, 'error');
   if (trip) sub2 = trip.name;
   let tripFields = {};
-  const pot = cashTrip();
+  let pot = cashTrip();
+  if (currentSheet === 'Cash' && trips.some(t => lc(t.name) === lc(method) && !isForeignAccount(method))) return showToast(`${method} is a trip, not a Method. Leave Method blank or type who / how`, 'error');
+  // A dollar account chosen while a trip is on: either it really was paid in USD, or the trip cash was meant
+  if (pot && !isForeignAccount(pot.name) && isUsdAccount(method)) {
+    if (!confirm(`Paid in dollars from ${method}?\n\nOK = ${cost < 0 ? '−' : ''}$${fmtMoney(cost)} from ${method}, tagged ${pot.name}.\nCancel = go back. For ${pot.currency} cash, leave Method blank or type your own.`)) return;
+    pot = null;
+  }
   if (!pot && currentSheet === 'Cash' && isForeignAccount(method)) return showToast(`Set up ${method} in EventsLocalTable first, so its money isn’t counted as dollars`, 'error');
   if (pot) {
     const bad = tripSpendProblem(pot, cost, method, category);
     if (bad) return showToast(bad, 'error');
     tripFields = { local: cost, currency: pot.currency };
-    cost = tripUsd(tripLeft(pot), cost);
+    const has = tripLeft(pot).local;
+    if (cost > has && !confirm(`Only ${tripMoney(pot, has)} left. Log ${tripMoney(pot, cost)} anyway?\n\nIt will show as minus until you add the conversion that’s missing.`)) return;
+    cost = tripUsd(pot, cost);
   }
 
   const inputted = nowStamp();
@@ -1792,7 +1813,7 @@ function applyFormSnapshot(draft) {
   document.getElementById('f-venue').value = draft.venue || '';
   document.getElementById('f-activities').value = draft.activities || '';
   document.getElementById('f-remarks').value = draft.remarks || '';
-  document.getElementById('f-sub2').value = draft.sub2 || '';
+  renderSub2(draft.sub2 || '');
   document.getElementById('f-sub3').value = draft.sub3 || '';
 
   const methodSel = document.getElementById('f-method');
@@ -1862,6 +1883,9 @@ function saveConfig() {
   if (busySending()) return showToast('Wait for sync to finish', 'error');
   const clientId = document.getElementById('cfg-client-id').value.trim();
   const filePath = document.getElementById('cfg-file-path').value.trim();
+  const oldPath = localStorage.getItem('cf_file_path');
+  if (filePath && oldPath && filePath !== oldPath && (queue.length || newEvents.length))
+    return showToast(`${queue.length ? 'Sync or delete what’s pending' : 'Reload from Excel so the new event is added'} first. It would go to the other workbook`, 'error');
   if (clientId) localStorage.setItem('cf_client_id', clientId);
   if (filePath) localStorage.setItem('cf_file_path', filePath);
   Object.keys(SHEETS).forEach(k => {
@@ -1870,7 +1894,7 @@ function saveConfig() {
   });
   // Nothing read from the previous file may show as if it came from the new one
   columnCache = {}; balanceCache = null; balanceTs = 0; analysisCache = null; configLoadedAt = 0;
-  trips = []; tripEpoch++; localStorage.removeItem('cf_trips'); renderTrip(); loadTrips();
+  trips = []; tripEpoch++; localStorage.removeItem('cf_trips'); events = []; localStorage.removeItem('cf_events'); renderSub2(); renderTrip(); refreshEvents();
   if (clientId && !msalInstance) initMsal();
   refreshBalances(); // reloads the tab if it's the one showing
   if (document.getElementById('analysis-section').style.display !== 'none') loadAnalysis();
@@ -2375,6 +2399,7 @@ async function startNewMonth() {
   } finally {
     closeWorkbookSession(sessionId);
     changingSheet = false;
+    checkUnconfirmed(); pushNewEvents();
     await loadAnalysis();
   }
 }
@@ -2703,6 +2728,116 @@ async function commitTransfer() {
   closePanel('transfer-panel');
 }
 
+// ── Events (Sub2) ───────────────────────────────────────────────────────────
+// The list lives in EventsSub2 on the Cat sheet, newest at the bottom; the dropdown shows it newest first.
+// A new event made here is kept on the phone until each table has it, so an interruption is simply retried:
+// every try reads the tables first and only adds what's missing.
+let events = readJSON('cf_events', []);        // names, in Excel's order
+let newEvents = readJSON('cf_new_events', []); // [{ name, currency }] not (fully) in Excel yet
+const eventNames = () => { // newest first, once each
+  const all = [...events, ...newEvents.map(e => e.name)].reverse();
+  return all.filter((n, i) => all.findIndex(x => lc(x) === lc(n)) === i);
+};
+
+function renderSub2(selected = document.getElementById('f-sub2').value) {
+  const names = eventNames();
+  if (selected && selected !== '__new__' && !names.includes(selected)) names.unshift(selected); // e.g. since renamed in Excel
+  const sel = document.getElementById('f-sub2');
+  sel.innerHTML = '<option value="">— none —</option><option value="__new__">＋ New event…</option>' + names.map(n => `<option value="${escHtml(n)}">${escHtml(n)}</option>`).join('');
+  sel.value = selected === '__new__' ? '' : selected;
+  document.getElementById('event-list').innerHTML = eventNames().map(n => `<option value="${escHtml(n)}"></option>`).join('');
+}
+function onSub2Change() {
+  const sel = document.getElementById('f-sub2');
+  if (sel.value !== '__new__') return;
+  sel.value = '';
+  ['e-name', 'e-currency'].forEach(id => (document.getElementById(id).value = ''));
+  document.getElementById('event-panel').classList.add('open');
+}
+
+function saveNewEvent() {
+  const typed = document.getElementById('e-name').value.trim().replace(/\s+/g, ' ');
+  let currency = document.getElementById('e-currency').value.trim().toUpperCase();
+  if (currency === 'USD') currency = '';
+  if (!typed) return showToast('Enter a name', 'error');
+  if (/^[=+\-@]|[*?~]/.test(typed)) return showToast('A name can’t start with = + - @ or contain * ? ~', 'error'); // Excel would read them as formulas or wildcards
+  if (Object.values(SHEETS).some(s => s.methods.some(m => lc(m) === lc(typed)))) return showToast(`${typed} is an account name`, 'error');
+  if (currency && !/^[A-Z]{3}$/.test(currency)) return showToast('Currency is 3 letters, like MYR', 'error');
+  const name = eventNames().find(n => lc(n) === lc(typed)) || typed; // already there: use it as it's spelled
+  const known = events.includes(name), hasTrip = trips.some(t => lc(t.name) === lc(name));
+  if (!known || (currency && !hasTrip)) {
+    newEvents = newEvents.filter(e => e.name !== name).concat({ name, currency });
+    localStorage.setItem('cf_new_events', JSON.stringify(newEvents));
+    if (currency && !hasTrip) { trips.push({ name, currency, local: 0, usd: 0 }); localStorage.setItem('cf_trips', JSON.stringify(trips)); }
+  }
+  renderSub2(name); renderTrip();
+  closePanel('event-panel');
+  if (!newEvents.length) return;
+  if (!navigator.onLine || busySending() || !msalInstance || !msalInstance.getAllAccounts().length)
+    showToast(`✓ ${name} saved. It goes to Excel ${busySending() ? 'after this sync' : 'once you’re online and signed in'}`, 'success');
+  else pushNewEvents(true);
+}
+
+async function loadEvents() {
+  const base = workbookBase();
+  if (!base || !navigator.onLine || !msalInstance || !msalInstance.getAllAccounts().length) return;
+  try {
+    const res = await fetch(`${base}/tables/EventsSub2/range?$select=values`, { headers: { 'Authorization': `Bearer ${await silentToken()}` } });
+    if (!res.ok) return; // keep what's on the phone
+    events = ((await res.json()).values || []).slice(1).map(r => String(r[0] ?? '').trim()).filter(Boolean);
+    localStorage.setItem('cf_events', JSON.stringify(events));
+    renderSub2();
+  } catch (e) { /* keep what's on the phone */ }
+}
+
+// Adds what's in newEvents to EventsSub2 (the list), EventsTable (spending) and, with a currency, EventsLocalTable
+async function pushNewEvents(manual) {
+  const base = workbookBase();
+  if (!newEvents.length || !base || !navigator.onLine || busySending() || !msalInstance || !msalInstance.getAllAccounts().length) return;
+  changingSheet = true; // sync waits and new entries queue meanwhile
+  if (manual) showToast('Adding the event to Excel…', 'success');
+  let sessionId = null, problem = '';
+  const added = [], missing = new Set(), unfilled = new Set();
+  try {
+    const headers = { 'Authorization': `Bearer ${await silentToken()}`, 'Content-Type': 'application/json' };
+    sessionId = await openWorkbookSession();
+    if (sessionId) headers['workbook-session-id'] = sessionId;
+    const call = async (path, body) => {
+      const res = await fetch(`${base}/tables/${path}`, { method: body ? 'POST' : 'GET', headers, body: body && JSON.stringify(body) });
+      if (res.status === 404) return null;
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json?.error?.message || `Excel said ${res.status}`);
+      return json;
+    };
+    for (const ev of [...newEvents]) {
+      for (const table of ['EventsSub2', 'EventsTable', ...(ev.currency ? [TRIP_TABLE] : [])]) {
+        const t = await call(`${table}/range?$select=values`);
+        const head = t ? t.values[0].map(h => lc(h)) : [], col = table === 'EventsSub2' ? 0 : head.indexOf('event');
+        if (!t || col < 0) { if (table === 'EventsSub2') throw new Error('table EventsSub2 not found'); missing.add(table); continue; }
+        if (t.values.slice(1).some(r => lc(r[col]) === lc(ev.name))) continue;
+        // Other columns stay null, so Excel fills in their formulas
+        await call(`${table}/rows/add`, { values: [head.map((h, k) => (k === col ? ev.name : h === 'currency' ? ev.currency : null))] });
+        const rows = (await call(`${table}/range?$select=values`)).values, last = rows[rows.length - 1], above = rows.length > 2 ? rows[rows.length - 2] : [];
+        if (last.some((v, k) => v === '' && above[k] !== '' && above[k] != null && !['done', 'currency'].includes(head[k]))) unfilled.add(table);
+      }
+      newEvents = newEvents.filter(e => e !== ev);
+      if (!events.some(n => lc(n) === lc(ev.name))) events.push(ev.name);
+      added.push(ev.name);
+      localStorage.setItem('cf_new_events', JSON.stringify(newEvents)); localStorage.setItem('cf_events', JSON.stringify(events));
+    }
+  } catch (e) { problem = e.message; }
+  finally { closeWorkbookSession(sessionId); changingSheet = false; }
+  if (missing.size) showToast(`Added, but not found in Excel: ${[...missing].join(', ')}`, 'error');
+  else if (unfilled.size) showToast(`Added, but formulas didn’t fill in ${[...unfilled].join(', ')}. Copy them down from the row above`, 'error');
+  else if (added.length) showToast(`✓ ${added.join(', ')} added to Excel`, 'success');
+  else if (manual && problem) showToast(`Saved on the phone, not in Excel yet: ${problem}`, 'error');
+  renderSub2();
+  loadTrips(); checkUnconfirmed(); // (both stand back while the tables are changing)
+}
+
+// Sign-in, returning to the app, reload, another file
+function refreshEvents() { loadEvents(); loadTrips(); pushNewEvents(); }
+
 // ── Trips (Cash) ─────────────────────────────────────────────────────────────
 // Foreign money you hold on a trip. Everything is rows in CashTable, tagged with the trip name in Sub2:
 //   Convert   Method = the account it came from, no category, Cost = USD paid (fees included), Local = −received
@@ -2722,6 +2857,7 @@ let tripEpoch = 0;                                  // goes up when rows reach E
 let tripBusy = false;
 
 const isForeignAccount = m => /\([a-z]{3}\)$/.test(lc(m)) && SHEETS.Cash.methods.some(x => lc(x) === lc(m));
+const isUsdAccount = m => !isForeignAccount(m) && Object.values(SHEETS).some(s => s.methods.some(x => lc(x) === lc(m)));
 const activeTrip = () => trips.find(t => t.name === tripName && !isForeignAccount(t.name)) || null;
 const formMethod = () => { const m = document.getElementById('f-method').value; return m === '__other__' ? document.getElementById('f-method-custom').value.trim() : m; };
 // Whose money (and currency) the Cash form is typed in: the foreign account chosen as Method, else the trip
@@ -2747,14 +2883,27 @@ function tripLeft(t) {
   queue.filter(i => isTripRow(i, t.name)).forEach(i => addToTrip(left, i.payload));
   return left;
 }
-const tripUsd = (left, local) => (local === left.local ? left.usd : round2(left.usd * local / left.local));
+const ratio = l => (l.local * l.usd > 0 ? l.usd / l.local : 0); // 0 = can't tell (nothing left)
+// The average rate, or the last one known once everything is spent (0 = never had any money)
+function tripRate(t) {
+  const left = { local: t.local, usd: t.usd };
+  let rate = ratio(left) || t.rate || 0;
+  queue.filter(i => isTripRow(i, t.name)).forEach(i => { addToTrip(left, i.payload); rate = ratio(left) || rate; });
+  return rate;
+}
+// USD for an amount: its share of what's left. Below zero (spent more than was converted) the same average goes on,
+// so it still ties out once the missing conversion is added.
+function tripUsd(t, local) {
+  const left = tripLeft(t);
+  return local === left.local ? left.usd : round2(ratio(left) ? left.usd * local / left.local : local * tripRate(t));
+}
 
 // Rows just confirmed in Excel: count them until the next read of EventsLocalTable
 function settleTrips(items) {
   const mine = items.filter(i => i.payload.currency);
   if (!mine.length) return;
   tripEpoch++;
-  mine.forEach(i => { const t = trips.find(x => isTripRow(i, x.name)); if (t) addToTrip(t, i.payload); });
+  mine.forEach(i => { const t = trips.find(x => isTripRow(i, x.name)); if (t) { addToTrip(t, i.payload); t.rate = ratio(t) || t.rate || 0; } });
   localStorage.setItem('cf_trips', JSON.stringify(trips));
   renderTrip();
 }
@@ -2762,7 +2911,7 @@ function settleTrips(items) {
 function parseTrips(values) {
   const num = v => (typeof v === 'number' ? round2(v) : parseFloat(v) || 0);
   return tableRows(values)
-    .map(r => ({ name: String(r.event ?? '').trim(), currency: String(r.currency ?? '').trim().toUpperCase(), local: num(r['local left']), usd: num(r['usd left']), done: String(r.done ?? '').trim() }))
+    .map(r => ({ name: String(r.event ?? '').trim(), currency: String(r.currency ?? '').trim().toUpperCase(), local: num(r['local left']), usd: num(r['usd left']), done: String(r.done ?? '').trim(), ...(r['local left'] === '' ? { noFormula: true } : {}), ...(r.event !== String(r.event ?? '').trim() ? { spaces: true } : {}) }))
     .filter(t => t.name && t.currency && !t.done)
     .map(({ done, ...t }) => t);
 }
@@ -2779,7 +2928,9 @@ async function loadTrips() {
     if (!res.ok && res.status !== 404) return;
     const next = res.ok ? parseTrips((await res.json()).values || [[]]) : []; // no such table: no trips
     if (epoch !== tripEpoch || busySending() || queue.some(i => i.uncertain && i.payload.currency)) return;
-    trips = next;
+    next.forEach(t => (t.rate = ratio(t) || (trips.find(o => o.name === t.name) || {}).rate || 0));
+    // Trips made on the phone that Excel doesn't have yet
+    trips = next.concat(newEvents.filter(e => e.currency && !next.some(t => lc(t.name) === lc(e.name))).map(e => ({ ...e, local: 0, usd: 0 })));
     localStorage.setItem('cf_trips', JSON.stringify(trips));
     renderTrip();
   } catch (e) { /* keep what's on the phone */ }
@@ -2801,7 +2952,8 @@ function renderTrip() {
   const t = activeTrip(), cash = cashTrip();
   bar.style.display = cash || trips.some(x => !isForeignAccount(x.name)) ? '' : 'none';
   let info = '';
-  if (cash) { const l = tripLeft(cash); info = `<span>${isForeignAccount(cash.name) ? escHtml(cash.name) + '<br>' : ''}${escHtml(tripMoney(cash, l.local))} left<br>${l.usd < 0 ? '−' : ''}$${fmtMoney(l.usd)} left</span><button onclick="openConvert()">⇄ Convert</button>`; }
+  if (cash && tripBroken(cash)) info = escHtml(tripBroken(cash));
+  else if (cash) { const l = tripLeft(cash); info = `<span>${isForeignAccount(cash.name) ? escHtml(cash.name) + '<br>' : ''}${escHtml(tripMoney(cash, l.local))} left<br>${l.usd < 0 ? '−' : ''}$${fmtMoney(l.usd)} left</span><button onclick="openConvert()">⇄ Convert</button>`; }
   else if (t && activeFav !== null) info = 'Favorites are logged in USD, not on the trip';
   else if (t) info = `Tagged ${escHtml(t.name)}. Enter the USD amount`;
   bar.innerHTML = `<div class="fav-group">${trips.map((x, i) => isForeignAccount(x.name) ? '' : `<div class="fav-chip${x === t ? ' active-trip' : ''}" onclick="toggleTrip(${i})">✈ ${escHtml(x.name)}</div>`).join('')}</div>${info ? `<div class="trip-info">${info}</div>` : ''}`;
@@ -2811,19 +2963,28 @@ function renderTrip() {
 function renderTripUsd() {
   const t = cashTrip(), n = t ? parseMoneyInput(document.getElementById('f-cost').value, tripDecimals(t)) : NaN;
   const left = t && tripLeft(t);
-  document.getElementById('trip-usd').textContent = !t || isNaN(n) ? '' : left.local <= 0 ? 'Convert first' : n > left.local && !costNegative ? 'More than what’s left' : `= ${costNegative ? '−' : ''}$${fmtMoney(tripUsd(left, n))}`;
+  document.getElementById('trip-usd').textContent = !t || isNaN(n) ? '' : !tripRate(t) ? 'Convert first' : `= ${costNegative ? '−' : ''}$${fmtMoney(tripUsd(t, n))}${n > left.local && !costNegative ? ' (more than what’s left)' : ''}`;
 }
 
+// Figures no correct set of rows can give: a wrong sign, or a category on a conversion. Using them would write a wrong Cost.
+function tripBroken(t) {
+  const l = tripLeft(t);
+  if (t.spaces) return `“${t.name}” has an extra space in EventsLocalTable. Retype it there, then reload`;
+  if (l.local * l.usd < 0 || (l.usd === 0 && l.local !== 0 && Math.abs(l.local * (tripRate(t) || 1)) >= 0.02)) return `${t.name} doesn’t add up (${tripMoney(t, l.local)}, ${l.usd < 0 ? '−' : ''}$${fmtMoney(l.usd)}). Check its rows in Excel`;
+  return t.noFormula ? `Local left is empty for ${t.name} in EventsLocalTable. Fill its formulas down, then reload` : '';
+}
 function tripSpendProblem(t, local, method, category) {
-  const left = tripLeft(t);
-  if (left.local <= 0) return `No ${t.currency} left — add a Convert first`;
-  if (local > left.local) return `Only ${tripMoney(t, left.local)} left — add a Convert first`;
+  const broken = tripBroken(t);
+  if (broken) return broken;
+  if (!tripRate(t)) return `No ${t.currency} yet — add a Convert first`;
   if (local === 0) return 'Enter a valid cost';
   if (isForeignAccount(t.name)) return columnCache[tableFor('Cash')] && !hasTripColumns(columnCache[tableFor('Cash')]) ? TRIP_COLUMNS_MSG : '';
   if (!category) return 'Pick a category (a trip row without one counts as a conversion)';
-  if (Object.values(SHEETS).some(s => s.methods.some(m => lc(m) === lc(method)))) return `${method} is one of your accounts. Leave Method blank or type your own (Other…)`;
   return columnCache[tableFor('Cash')] && !hasTripColumns(columnCache[tableFor('Cash')]) ? TRIP_COLUMNS_MSG : '';
 }
+
+// The foreign account a trip's cash can come from or go back to, when it's in the same currency (PB ⇄ cash)
+const cashPartner = (t, account) => (isForeignAccount(account) && !isForeignAccount(t.name) ? trips.find(x => lc(x.name) === lc(account) && x.currency === t.currency) || null : null);
 
 // back = changing local money back to USD. Returns the rows' fields.
 function convertRows(t, back, account, usd, local, venue, remarks) {
@@ -2831,15 +2992,20 @@ function convertRows(t, back, account, usd, local, venue, remarks) {
     // Between two accounts: a row for each, like a transfer (plus any difference when changing back)
     const row = (method, cost, extra) => ({ venue, activities: back ? `${t.currency} to USD` : `USD to ${t.currency}`, method, category: '', sub: '', sub2: '', sub3: '', cost, remarks, ...extra });
     if (!back) return [row(account, usd), row(t.name, -usd, { local: -local, currency: t.currency })];
-    const worth = tripUsd(tripLeft(t), local), diff = round2(worth - usd);
+    const worth = tripUsd(t, local), diff = round2(worth - usd);
     const rows = [row(account, -usd), row(t.name, worth, { local, currency: t.currency })];
     if (diff) rows.push(row('', diff, { activities: 'Exchange difference', category: 'Travel' }));
     return rows;
   }
   const base = { venue, method: account, category: '', sub: '', sub2: t.name, sub3: '', currency: t.currency, remarks };
+  // Withdrawing from (or paying into) a foreign account: no dollars move, the money keeps its USD value
+  if (cashPartner(t, account)) {
+    const sign = back ? -1 : 1, activities = back ? `Cash to ${account}` : `${account} to cash`;
+    return [{ ...base, activities, sub2: '', cost: sign * usd, local: sign * local }, { ...base, activities, method: '', cost: sign * usd, local: -sign * local }];
+  }
   if (!back) return [{ ...base, activities: `USD to ${t.currency}`, cost: usd, local: -local }];
   const rows = [{ ...base, activities: `${t.currency} to USD`, cost: -usd, local }];
-  const diff = round2(tripUsd(tripLeft(t), local) - usd); // what it was worth − what you got
+  const diff = round2(tripUsd(t, local) - usd); // what it was worth − what you got
   if (diff) rows.push({ ...base, activities: 'Exchange difference', method: '', category: 'Travel', cost: diff, local: 0 });
   return rows;
 }
@@ -2852,7 +3018,7 @@ function openConvert() {
   if (!t) return;
   const dir = document.getElementById('x-dir'), acct = document.getElementById('x-account');
   dir.innerHTML = `<option value="to">USD → ${escHtml(t.currency)}</option><option value="back">${escHtml(t.currency)} → USD</option>`;
-  if (!acct.innerHTML) acct.innerHTML = Object.keys(ACCOUNT_VENUE).map(a => `<option value="${a}">${a}</option>`).join('');
+  acct.innerHTML = [...Object.keys(ACCOUNT_VENUE), ...trips.map(x => x.name).filter(n => cashPartner(t, n))].map(a => `<option value="${a}">${a}</option>`).join('');
   dir.value = 'to';
   ['x-usd', 'x-local', 'x-venue', 'x-remarks'].forEach(id => (document.getElementById(id).value = ''));
   document.getElementById('x-date').value = localDateStr(new Date());
@@ -2862,10 +3028,19 @@ function openConvert() {
 
 function convertInput() {
   const t = convertTrip(), v = id => document.getElementById(id).value;
-  return { t, back: v('x-dir') === 'back', account: v('x-account'), usd: parseMoneyInput(v('x-usd')), local: parseMoneyInput(v('x-local'), tripDecimals(t)), date: v('x-date'), venue: v('x-venue').trim(), remarks: v('x-remarks').trim() };
+  const back = v('x-dir') === 'back', account = v('x-account'), local = parseMoneyInput(v('x-local'), tripDecimals(t));
+  const partner = t && cashPartner(t, account); // then the USD is worked out from where the money comes from
+  const usd = partner ? (local > 0 ? tripUsd(back ? t : partner, local) : NaN) : parseMoneyInput(v('x-usd'));
+  return { t, back, account, partner, usd, local, date: v('x-date'), venue: v('x-venue').trim(), remarks: v('x-remarks').trim() };
 }
-function convertProblem({ t, back, usd, local, date }) {
-  if (!(usd > 0) || !(local > 0)) return 'Enter both amounts';
+function convertProblem({ t, back, partner, usd, local, date }) {
+  if (partner) {
+    if (tripBroken(partner)) return tripBroken(partner);
+    if (!(local > 0)) return 'Enter the amount';
+    if (!back && local > tripLeft(partner).local) return `Only ${tripMoney(partner, tripLeft(partner).local)} left in ${partner.name}`;
+  }
+  if (tripBroken(t)) return tripBroken(t);
+  if (!(usd > 0 || (partner && usd === 0)) || !(local > 0)) return 'Enter both amounts';
   if (back && local > tripLeft(t).local) return `Only ${tripMoney(t, tripLeft(t).local)} left`;
   if (!date) return 'Date is required';
   return columnCache[tableFor('Cash')] && !hasTripColumns(columnCache[tableFor('Cash')]) ? TRIP_COLUMNS_MSG : '';
@@ -2873,9 +3048,12 @@ function convertProblem({ t, back, usd, local, date }) {
 function renderConvert() {
   const x = convertInput(), { t, back } = x, set = (id, s) => (document.getElementById(id).textContent = s);
   if (!t) return;
-  set('x-desc', back ? `Changes ${t.currency} back to dollars for ${t.name}.` : `Money for ${t.name}. USD paid is everything that left your account, fees included.`);
+  const pay = document.getElementById('x-usd'); // no dollars to type between PB and cash
+  pay.disabled = !!x.partner;
+  if (x.partner) pay.value = isNaN(x.usd) ? '' : fmtMoney(x.usd);
+  set('x-desc', x.partner ? `Moves ${t.currency} between ${x.account} and your cash for ${t.name}. No dollars move; the USD value is worked out.` : back ? `Changes ${t.currency} back to dollars for ${t.name}.` : `Money for ${t.name}. USD paid is everything that left your account, fees included.`);
   set('x-account-label', back ? 'To' : 'From');
-  set('x-usd-label', back ? 'USD received' : 'USD paid');
+  set('x-usd-label', x.partner ? 'USD value' : back ? 'USD received' : 'USD paid');
   set('x-local-label', back ? `${t.currency} given` : `${t.currency} received`);
   const bad = convertProblem(x);
   document.getElementById('x-preview').innerHTML = bad ? escHtml(bad)
@@ -2889,6 +3067,9 @@ async function commitConvert() {
   if (!x.t) return;
   const bad = convertProblem(x);
   if (bad) return showToast(bad, 'error');
+  // A rate far from this money's average is usually swapped amounts or a missing zero
+  const avg = tripRate(x.t), off = avg && !x.partner ? x.usd / x.local / avg : 1;
+  if ((off > 1.5 || off < 0.67) && !confirm(`1 ${x.t.currency} = $${(x.usd / x.local).toFixed(4)} here, but $${avg.toFixed(4)} on average so far. Are $${fmtMoney(x.usd)} and ${tripMoney(x.t, x.local)} right?`)) return;
   const inputted = nowStamp();
   const rows = convertRows(x.t, x.back, x.account, x.usd, x.local, x.venue, x.remarks).map(p => ({ sheet: 'Cash', payload: { date: x.date, ...p, inputted } }));
   if (rows.length > 1) rows.forEach(r => (r.tripPair = true));
