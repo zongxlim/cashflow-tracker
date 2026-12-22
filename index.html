@@ -150,13 +150,14 @@
   @keyframes spin { to { transform: rotate(360deg); } }
 
   .toast {
-    position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%) translateY(100px);
+    position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%) translateY(calc(100% + 60px));
     background: var(--surface); border: 1px solid var(--border-bright); border-radius: 10px;
     padding: 14px 20px; font-family: var(--mono); font-size: 13px; z-index: 300;
-    transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
-    max-width: calc(100vw - 48px); display: flex; align-items: center; gap: 10px; word-break: break-word;
+    transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1), visibility 0.3s;
+    display: flex; align-items: center; gap: 10px; word-break: break-word;
+    visibility: hidden; max-width: calc(100vw - 32px); width: max-content; box-sizing: border-box; /* fully gone when hidden, however long the message */
   }
-  .toast.show { transform: translateX(-50%) translateY(0); }
+  .toast.show { transform: translateX(-50%) translateY(0); visibility: visible; }
   .toast.success { border-color: var(--success); color: var(--success); }
   .toast.error { border-color: var(--error); color: var(--error); }
 
@@ -562,7 +563,7 @@
   </div>
 </div>
 
-<div class="toast" id="toast"></div>
+<div class="toast" id="toast" onclick="this.classList.remove('show')"></div>
 
 <script>
 // ── Data ─────────────────────────────────────────────────────────────────────
@@ -1731,10 +1732,11 @@ async function submitTransaction() {
 // ── HSA Reimb ────────────────────────────────────────────────────────────────
 // A Health expense paid by anything except Optum is owed back by Optum: a linked Cash row
 // (method HSA Reimb, negative cost) raises the HSA Reimb balance. Refunds reverse it.
+// Not for foreign money (trip cash, PB): the owner doesn't claim those.
 const HSA = 'HSA Reimb';
 const lc = s => String(s || '').trim().toLowerCase();
 function needsHsaLink(p) {
-  return lc(p.category) === 'health' && lc(p.method) !== 'optum' && lc(p.method) !== lc(HSA);
+  return !p.currency && lc(p.category) === 'health' && lc(p.method) !== 'optum' && lc(p.method) !== lc(HSA);
 }
 function hsaLinkPayload(p) {
   return { date: p.date, venue: p.venue, activities: p.activities, method: HSA, category: '', sub: '', sub2: '', sub3: '',
@@ -3017,8 +3019,8 @@ function openConvert() {
   const t = convertTrip();
   if (!t) return;
   const dir = document.getElementById('x-dir'), acct = document.getElementById('x-account');
-  dir.innerHTML = `<option value="to">USD → ${escHtml(t.currency)}</option><option value="back">${escHtml(t.currency)} → USD</option>`;
-  acct.innerHTML = [...Object.keys(ACCOUNT_VENUE), ...trips.map(x => x.name).filter(n => cashPartner(t, n))].map(a => `<option value="${a}">${a}</option>`).join('');
+  dir.innerHTML = `<option value="to">Get ${escHtml(t.currency)}</option><option value="back">Change it back</option>`;
+  acct.innerHTML = [...Object.keys(ACCOUNT_VENUE), ...(isForeignAccount(t.name) ? [] : SHEETS.Cash.methods.filter(m => lc(m).endsWith(`(${lc(t.currency)})`)))].map(a => `<option value="${a}">${a}</option>`).join('');
   dir.value = 'to';
   ['x-usd', 'x-local', 'x-venue', 'x-remarks'].forEach(id => (document.getElementById(id).value = ''));
   document.getElementById('x-date').value = localDateStr(new Date());
@@ -3033,7 +3035,9 @@ function convertInput() {
   const usd = partner ? (local > 0 ? tripUsd(back ? t : partner, local) : NaN) : parseMoneyInput(v('x-usd'));
   return { t, back, account, partner, usd, local, date: v('x-date'), venue: v('x-venue').trim(), remarks: v('x-remarks').trim() };
 }
-function convertProblem({ t, back, partner, usd, local, date }) {
+function convertProblem({ t, back, account, partner, usd, local, date }) {
+  if (!partner && isForeignAccount(account)) return trips.some(x => lc(x.name) === lc(account))
+    ? `${account} has another currency than ${t.currency} in EventsLocalTable` : `${account} isn’t in EventsLocalTable. Add a row with that name and ${t.currency}, then ↻ Reload from Excel in setup`;
   if (partner) {
     if (tripBroken(partner)) return tripBroken(partner);
     if (!(local > 0)) return 'Enter the amount';
@@ -3088,7 +3092,7 @@ async function commitConvert() {
 let toastTimer;
 function showToast(msg, type = 'success') {
   const t = document.getElementById('toast'); t.textContent = msg; t.className = `toast ${type} show`;
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 3000);
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), Math.max(3000, msg.length * 60)); // longer messages stay longer
 }
 </script>
 </body>
