@@ -700,7 +700,7 @@ async function loadConfig(manual) {
   configLoadedAt = Date.now();
   let token;
   try { token = await silentToken(); }
-  catch (e) { configLoadedAt = 0; return stop('Sign in again, then reload'); }
+  catch (e) { configLoadedAt = 0; return stop(isNetworkError(e) ? 'Couldn’t reach Microsoft — try again' : 'Sign in again, then reload'); }
   const parse = { settings: parseSettings, favorites: parseFavorites, categories: parseCategories };
   const next = { ...config, missing: [] };
   let got = 0;
@@ -838,7 +838,7 @@ function initMsal() {
       const accounts = msalInstance.getAllAccounts();
       if (accounts.length > 0) silentLogin(accounts[0]);
     }
-  }).catch(e => { console.error('Redirect error:', e); });
+  }).catch(e => { console.error('Redirect error:', e); showToast('Sign-in didn’t finish — tap sign in to try again', 'error'); });
 }
 
 async function silentLogin(account) {
@@ -869,11 +869,13 @@ async function logout() {
 async function silentToken() {
   const ask = msalInstance.acquireTokenSilent({ scopes: ['Files.ReadWrite'], account: msalInstance.getAllAccounts()[0] });
   const signal = timeLimit(30000);
-  const res = await (signal ? Promise.race([ask, new Promise((_, no) => signal.addEventListener('abort', () => no(Object.assign(new Error('no answer'), { errorCode: 'timeout' }))))]) : ask);
+  const res = await (signal ? Promise.race([ask, new Promise((_, no) => signal.addEventListener('abort', () => no(Object.assign(new Error('no answer'), { errorCode: 'no_answer' }))))]) : ask);
   return (accessToken = res.accessToken);
 }
-// Microsoft couldn't be reached, as opposed to "you need to sign in again"
-const isNetworkError = e => /network|connectivity|timeout|post_request_failed|get_request_failed|endpoints_resolution|openid_config/i.test(`${e && e.errorCode} ${e && e.message}`);
+// Microsoft couldn't be reached, as opposed to "you need to sign in again". Exact codes only: MSAL's
+// monitor_window_timeout sounds like a bad connection but means the quiet renewal didn't work, so it needs a sign-in.
+const NETWORK_CODES = new Set(['no_answer', 'network_error', 'no_network_connectivity', 'post_request_failed', 'get_request_failed', 'endpoints_resolution_error', 'openid_config_error']);
+const isNetworkError = e => !!e && NETWORK_CODES.has(e.errorCode);
 
 async function getToken() {
   if (!msalInstance) { showToast('Set Client ID and sign in first', 'error'); return null; }

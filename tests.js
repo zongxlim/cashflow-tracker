@@ -1130,7 +1130,10 @@ const row=c=>({sheet:'Cash',payload:{date:'2026-12-21',cost:c,inputted:'i'+c}});
 // A bad connection is not an expired sign-in
 tokenError=Object.assign(new Error('x'),{errorCode:'network_error'}); ok(await getToken()===null && redirects===0 && toasts.at(-1).includes('reach Microsoft'),'network trouble while signing in quietly → says so, never throws you to the sign-in page');
 queue=[row(1)]; await syncQueue(); ok(queue.length===1 && !queue[0].uncertain && !toasts.at(-1).includes('expired') && !isSyncing,'same during a sync → kept, not "sign-in expired"');
-tokenError=new Error('interaction_required'); await getToken(); ok(redirects===1,'really expired → sign-in page, as before'); tokenError=null;
+tokenError=new Error('interaction_required'); await getToken(); ok(redirects===1,'really expired → sign-in page, as before');
+tokenError=Object.assign(new Error('Token acquisition in iframe failed due to timeout.'),{errorCode:'monitor_window_timeout'}); await getToken(); ok(redirects===2,'quiet renewal timed out → sign-in page too, not "bad connection" forever');
+queue=[row(9)]; await syncQueue(); ok(toasts.at(-1).includes('Sign-in expired') && queue.length===1 && !queue[0].uncertain,'…and during a sync it says to sign in'); queue=[]; tokenError=null;
+{ msalInstance.acquireTokenSilent=async()=>{throw Object.assign(new Error('x'),{errorCode:'no_network_connectivity'});}; await loadConfig(true); ok(toasts.at(-1).includes('reach Microsoft'),'Reload on a bad connection → says so, not "sign in again"'); msalInstance.acquireTokenSilent=async()=>{ if(tokenError) throw tokenError; return {accessToken:'tok'}; }; }
 // A column added in Excel while the app is open
 queue=[row(2)]; columnCache={CashTable:['Date','Cost','Uploaded']}; await syncQueue(); ok(queue.length===1 && !columnCache.CashTable,'Excel rejects the old column list → forgotten'); await syncQueue(); ok(queue.length===0 && posts.at(-1).v[0].length===4 && posts.at(-1).v[0][2]==='i2','next try reads it again and lands in the right columns');
 columnTime.CashTable=Date.now()-700000; columnCache.CashTable=['Cost','Date','Inputted','Uploaded']; queue=[row(3)]; await syncQueue(); ok(posts.at(-1).v[0][1]===3,'column order older than 10 minutes is never trusted (moved columns)');
@@ -1171,10 +1174,42 @@ config.settings=parseSettings([['Key','From','Value'],['savings.amount','','$2,1
 // Method typed by hand
 switchSheet('Cash'); trips=[{name:'PB (MYR)',currency:'MYR',local:100,usd:24}]; g('f-method').value='__other__'; g('f-method-custom').value='pb (myr)'; renderTrip(); ok(g('cost-cur').textContent.includes('MYR'),'PB typed under Other… → cost is in MYR, as when picked');
   },
+
+  'What each entry writes: Transfer, Monthly, recovery': async () => {
+let toasts=[]; showToast=m=>toasts.push(m); global.setTimeout=()=>0; global.confirm=()=>true; const g=id=>document.getElementById(id); renderHistory=()=>{};
+// Transfer: every kind of pair, exactly what reaches Excel
+const T=(f,t)=>transferRows(f,t,100,'Friend','').map(r=>[r.venue,r.activities,r.method,r.category,r.cost].join('|')).join(' ; ');
+ok(T('Checking','SavingsCO')==='Wells Fargo|Transfer (+savings)|Checking|Savings|100 ; Capital One|Transfer (+savings)|SavingsCO||-100','into savings: category on the Checking row');
+ok(T('SavingsCO','Checking')==='Capital One|Transfer (-savings)|SavingsCO||100 ; Wells Fargo|Transfer (-savings)|Checking|Savings|-100','out of savings: category on the Checking row, negative');
+ok(T('SavingsF','Savings')==='Capital One|Transfer|SavingsF||100 ; Discover|Transfer|Savings||-100','savings to savings: no category');
+ok(T('Checking','Venmo')==='Wells Fargo|Transfer|Checking||100 ; Venmo|Transfer|Venmo||-100','ordinary: no category');
+ok(T('Checking','Cash').endsWith('Friend|Transfer|Cash||-100'),'cash: the venue you type');
+ok(T('HSA Reimb','Checking')==='Optum|Transfer|Optum||100 ; Optum|Transfer|Checking||-100 ; Optum|Transfer|HSA Reimb||100','HSA pay-back: Optum down, Checking up, HSA Reimb down');
+// Monthly: every item's rows, signs and dates
+const TX={venue:'V',activities:'A',label:'L',activities1:'A1',activities2:'A2'};
+const M=(k,A=100,m='2026-11')=>{ const i=MONTHLY_ITEMS.find(x=>x.key===k); return (i.parts?i.rows([60,40],'',TX):i.rows(A,m,TX)).map(r=>[r.method,r.category,r.sub,r.cost].join('|')).join(' ; '); };
+for (const [k,want] of Object.entries({gas:'Checking|Utilities|Gas|100',internet:'Checking|Utilities|Wifi|100',electric:'Checking|Utilities|Electric|100',phone:'Checking|Need|Phone|100',pay:'Checking|Pay||-100',hsaEmployer:'Optum|||-100',hsaMine:'Optum|HSA||-100',interest:'Optum|||-100',fidelity:'Checking|Savings||100 ; Fidelity|||-100',retire:'403b|||-60 ; 403b|||-40'})) ok(M(k)===want,`${k}: ${want}`);
+{ const keep=config.settings; config.settings=parseSettings([['Key','From','Value'],['savings.family','',600],['rent.rent','',1000],['rent.parking','',50]]); ok(M('savings',2100)==='Checking|Savings||2100 ; SavingsF|||-600 ; SavingsCO|||-1500','savings: total out, family fixed, the rest discretionary'); ok(M('rent',1100)==='Checking|Home|Rent|1000 ; Checking|Transport|Parking|50 ; Checking|Utilities|Others|50','rent bill: rent + parking + what is left'); config.settings=keep; }
+ok(MONTHLY_ITEMS.every(i=>/gas|internet|electric|phone|pay|hsaEmployer|hsaMine|interest|fidelity|retire|savings|rent/.test(i.key)) && MONTHLY_ITEMS.length===12,'no item without a check');
+ok(['d22','eom','next1','next2'].map(d=>monthDueDate('2026-12',d)).join()==='2026-12-22,2026-12-31,2027-01-01,2027-01-02' && monthDueDate('2028-02','eom')==='2028-02-29','due dates, across the year end and in a leap year');
+viewMonth='2026-12'; shiftMonth(1); ok(viewMonth==='2027-01','next page after December'); shiftMonth(-2); ok(viewMonth==='2026-11','and back');
+monthly={'2026-11':{gas:{amount:10,date:'2026-11-01'},electric:{amount:20,date:'2026-11-01'}}}; viewMonth='2026-11'; renderMonthly(); ok(g('monthly-totals').innerHTML.includes('$30.00 (so far)'),'running totals add up'); monthly={};
+// A form with typed-in category and sub
+switchSheet('Credit'); resetForm(); queue=[]; g('f-date').value='2026-12-22'; g('f-cost').value='5.00'; g('f-method').value='WF'; g('f-category').value='__other__'; g('f-category-custom').value='Gifts'; g('f-sub-custom').value='Card'; await submitTransaction(); ok(queue[0].payload.category==='Gifts' && queue[0].payload.sub==='Card' && queue[0].payload.method==='WF','typed category and sub are what is saved');
+// What a session asks for, and how Excel's refusals are read
+store.cf_file_path='a.xlsx'; store.cf_table_cash='CashTable'; msalInstance={getAllAccounts:()=>[{}],acquireTokenSilent:async()=>({accessToken:'tok'})}; let sent=null, code=200;
+global.fetch=async(u,o={})=>{ if(String(u).endsWith('createSession')) sent=JSON.parse(o.body); const s=String(u).endsWith('/rows/add')?code:200; return {ok:s<300,status:s,json:async()=>({id:'S',value:[{name:'Cost'}]})}; };
+await openWorkbookSession(); ok(sent.persistChanges===true,'a session keeps its changes');
+for (const [c,want] of [[400,'failed'],[409,'failed'],[423,'failed'],[499,'failed'],[500,'unsure'],[503,'unsure'],[504,'unsure']]) { code=c; ok(await addRowsToExcel('Cash',[{cost:1}])===want,`${c} → ${want}`); }
+  },
 };
 
 (async () => {
   let passed = 0, failed = 0;
+  // Closed mid-send: the phone still holds rows marked "sending"; a fresh start must turn them into ⚠, never plain pending
+  const recovery = /queue\.forEach\(i => \{ if \(i\.sending\) \{ delete i\.sending; i\.uncertain = true; \} \}\);/.test(APP);
+  recovery ? passed++ : failed++;
+  console.log(`${recovery ? '✓' : '✗'} Reopened after closing mid-send: those rows come back as ⚠`);
   const connects = "'self' https://graph.microsoft.com https://login.microsoftonline.com https://login.live.com";
   const cspOk = CSP['connect-src'] === connects && CSP['default-src'] === "'none'" && CSP['script-src'] === "'self' 'unsafe-inline'"
     && html.indexOf('Content-Security-Policy') < html.indexOf('<script');
