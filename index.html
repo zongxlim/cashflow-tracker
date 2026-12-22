@@ -705,7 +705,7 @@ async function loadConfig(manual) {
   let got = 0;
   await Promise.all(Object.entries(CONFIG_TABLES).map(async ([part, table]) => {
     try {
-      const res = await fetch(`${base}/tables/${encodeURIComponent(table)}/range?$select=values`, { headers: { 'Authorization': `Bearer ${token}` } });
+      const res = await excelFetch(`${base}/tables/${encodeURIComponent(table)}/range?$select=values`, { headers: { 'Authorization': `Bearer ${token}` } });
       if (res.status === 404) { next.missing.push(table); return; }
       if (!res.ok) return;
       const { values } = await res.json();
@@ -919,6 +919,14 @@ function handleAuthClick() {
   else login();
 }
 
+// Every request to Excel. One that never answers (phone locked, signal lost, workbook held open elsewhere) is given up:
+// after 90 seconds for a change, 40 for anything else, so nothing can stay "sending" forever. A write given up this way becomes ⚠ and is then looked for in Excel.
+function excelFetch(url, options = {}) {
+  const limit = options.method && !/Session$/.test(url) ? 90000 : 40000;
+  const signal = typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(limit) : undefined;
+  return fetch(url, { ...options, signal });
+}
+
 // ── Graph API ────────────────────────────────────────────────────────────────
 
 // Base URL for the configured workbook (null if no file path set)
@@ -933,8 +941,8 @@ function workbookBase() {
 async function fetchColumns(base, tableName, token) {
   const url = `${base}/tables/${encodeURIComponent(tableName)}/columns`;
   const opts = { headers: { 'Authorization': `Bearer ${token}` } };
-  let res = await fetch(`${url}?$select=name`, opts);
-  if (res.status === 400) res = await fetch(url, opts);
+  let res = await excelFetch(`${url}?$select=name`, opts);
+  if (res.status === 400) res = await excelFetch(url, opts);
   if (!res.ok) return { res };
   return { cols: (await res.json()).value.map(c => c.name) };
 }
@@ -943,7 +951,7 @@ async function fetchColumns(base, tableName, token) {
 const columnPending = {};
 // Every value in one column of a table (null if Excel says no)
 async function readColumn(base, tableName, name, token) {
-  const res = await fetch(`${base}/tables/${encodeURIComponent(tableName)}/columns/${encodeURIComponent(name)}/dataBodyRange?$select=values`, { headers: { 'Authorization': `Bearer ${token}` } });
+  const res = await excelFetch(`${base}/tables/${encodeURIComponent(tableName)}/columns/${encodeURIComponent(name)}/dataBodyRange?$select=values`, { headers: { 'Authorization': `Bearer ${token}` } });
   if (!res.ok) return null;
   const { values } = await res.json();
   return values ? values.map(r => r[0]) : null;
@@ -996,7 +1004,7 @@ async function openWorkbookSession() {
   const token = await getToken();
   if (!base || !token) return null;
   try {
-    const res = await fetch(`${base}/createSession`, {
+    const res = await excelFetch(`${base}/createSession`, {
       method: 'POST',
       headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ persistChanges: true })
@@ -1011,7 +1019,7 @@ async function closeWorkbookSession(sessionId) {
   const base = workbookBase();
   if (!base) return;
   try {
-    await fetch(`${base}/closeSession`, { method: 'POST', headers: { 'Authorization': `Bearer ${accessToken}`, 'workbook-session-id': sessionId } });
+    await excelFetch(`${base}/closeSession`, { method: 'POST', headers: { 'Authorization': `Bearer ${accessToken}`, 'workbook-session-id': sessionId } });
   } catch (e) { /* sessions also expire on their own */ }
 }
 
@@ -1063,7 +1071,7 @@ async function addRowsToExcel(sheetKey, payloads, onBeforeSend, sessionId) {
   if (onBeforeSend) onBeforeSend(uploaded);
   writesInFlight++;
   try {
-    res = await fetch(`${base}/tables/${encodeURIComponent(tableName)}/rows/add`, { method: 'POST', headers, body: JSON.stringify({ values }) });
+    res = await excelFetch(`${base}/tables/${encodeURIComponent(tableName)}/rows/add`, { method: 'POST', headers, body: JSON.stringify({ values }) });
   } catch (e) {
     return 'unsure'; // connection dropped / timed out after sending — Excel may have written it
   } finally {
@@ -1497,13 +1505,19 @@ let authBlocked = false;
 
 function busySending() { return isSyncing || writesInFlight > 0 || changingSheet; }
 
+// Leaving while an event is being added is harmless: the next try reads the tables and adds only what's missing
+const riskyToLeave = () => isSyncing || writesInFlight > 0 || (changingSheet && !addingEvents);
 function safeUpdate() {
-  if (busySending()) return showToast('Sending to Excel — wait until it finishes', 'error');
+  if (riskyToLeave()) {
+    if (!confirm('Still sending to Excel. If it has been more than a minute or two, it’s probably stuck.\n\nUpdate anyway? Pending entries and new events stay on the phone, and anything unconfirmed is checked against Excel.')) return;
+    leaving = true;
+  }
   window.location.href = window.location.pathname + '?v=' + Date.now();
 }
 
+let leaving = false; // you already said yes in safeUpdate
 window.addEventListener('beforeunload', e => {
-  if (busySending()) { e.preventDefault(); e.returnValue = ''; }
+  if (riskyToLeave() && !leaving) { e.preventDefault(); e.returnValue = ''; }
 });
 
 // Looks for ⚠ rows in Excel by the Uploaded + Inputted times they were sent with. Found → they leave the queue.
@@ -1564,7 +1578,7 @@ function confirmQueueItem(idx) {
 
 async function syncQueue() {
   if (isSyncing) return;
-  if (changingSheet) return showToast('Excel is being updated — try again in a moment', 'error');
+  if (changingSheet) return showToast(addingEvents ? 'Adding your event to Excel — try again in a moment' : 'Excel is being updated — try again in a moment', 'error');
   const pending = queue.filter(i => !i.uncertain);
   if (pending.length === 0) {
     if (queue.length) showToast('Review the ⚠ items in pending first', 'error');
@@ -1914,7 +1928,7 @@ async function getLastRow(tableName) {
   const base = workbookBase();
   if (!base) return null;
   try {
-    const res = await fetch(`${base}/tables/${encodeURIComponent(tableName)}/range/lastRow`, { headers: { 'Authorization': `Bearer ${token}` } });
+    const res = await excelFetch(`${base}/tables/${encodeURIComponent(tableName)}/range/lastRow`, { headers: { 'Authorization': `Bearer ${token}` } });
     if (!res.ok) return null;
     const data = await res.json();
     return data.values ? data.values[0] : null;
@@ -2151,7 +2165,7 @@ async function getTravel() {
   const token = await getToken();
   const base = workbookBase();
   if (!token || !base) return [];
-  const res = await fetch(`${base}/tables/${encodeURIComponent(tableFor('Travel'))}/range?$select=text,values`, { headers: { 'Authorization': `Bearer ${token}` } });
+  const res = await excelFetch(`${base}/tables/${encodeURIComponent(tableFor('Travel'))}/range?$select=text,values`, { headers: { 'Authorization': `Bearer ${token}` } });
   if (!res.ok) return [];
   const { text = [], values = [] } = await res.json();
   if (text.length < 2) return [];
@@ -2257,7 +2271,7 @@ async function loadAnalysis() {
   const token = await getToken();
   const base = workbookBase();
   if (!token || !base) return;
-  const get = path => fetch(`${base}/${path}?$select=values,columnIndex`, { headers: { 'Authorization': `Bearer ${token}` } })
+  const get = path => excelFetch(`${base}/${path}?$select=values,columnIndex`, { headers: { 'Authorization': `Bearer ${token}` } })
     .then(r => (r.ok ? r.json() : null)).catch(() => null);
   const table = `tables/${encodeURIComponent(tableFor('Analysis'))}`;
   // All three reads go out together. AnalysisAvg is a table of its own; a named range is the fallback.
@@ -2359,7 +2373,7 @@ async function startNewMonth() {
     const headers = { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' };
     if (sessionId) headers['workbook-session-id'] = sessionId;
     const call = async (method, path, body) => {
-      const res = await fetch(`${base}/${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined });
+      const res = await excelFetch(`${base}/${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined });
       if (!res.ok) { const err = await res.json().catch(() => ({})); throw new Error(err?.error?.message || `Excel said ${res.status}`); }
       return res.status === 204 ? null : res.json();
     };
@@ -2784,7 +2798,7 @@ async function loadEvents() {
   const base = workbookBase();
   if (!base || !navigator.onLine || !msalInstance || !msalInstance.getAllAccounts().length) return;
   try {
-    const res = await fetch(`${base}/tables/EventsSub2/range?$select=values`, { headers: { 'Authorization': `Bearer ${await silentToken()}` } });
+    const res = await excelFetch(`${base}/tables/EventsSub2/range?$select=values`, { headers: { 'Authorization': `Bearer ${await silentToken()}` } });
     if (!res.ok) return; // keep what's on the phone
     events = ((await res.json()).values || []).slice(1).map(r => String(r[0] ?? '').trim()).filter(Boolean);
     localStorage.setItem('cf_events', JSON.stringify(events));
@@ -2793,10 +2807,12 @@ async function loadEvents() {
 }
 
 // Adds what's in newEvents to EventsSub2 (the list), EventsTable (spending) and, with a currency, EventsLocalTable
+let addingEvents = false, eventsFailedAt = 0;
 async function pushNewEvents(manual) {
+  if (!manual && Date.now() - eventsFailedAt < 300000) return; // failed just now: on its own, wait 5 minutes
   const base = workbookBase();
   if (!newEvents.length || !base || !navigator.onLine || busySending() || !msalInstance || !msalInstance.getAllAccounts().length) return;
-  changingSheet = true; // sync waits and new entries queue meanwhile
+  changingSheet = addingEvents = true; // sync waits and new entries queue meanwhile
   if (manual) showToast('Adding the event to Excel…', 'success');
   let sessionId = null, problem = '';
   const added = [], missing = new Set(), unfilled = new Set();
@@ -2805,7 +2821,7 @@ async function pushNewEvents(manual) {
     sessionId = await openWorkbookSession();
     if (sessionId) headers['workbook-session-id'] = sessionId;
     const call = async (path, body) => {
-      const res = await fetch(`${base}/tables/${path}`, { method: body ? 'POST' : 'GET', headers, body: body && JSON.stringify(body) });
+      const res = await excelFetch(`${base}/tables/${path}`, { method: body ? 'POST' : 'GET', headers, body: body && JSON.stringify(body) });
       if (res.status === 404) return null;
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json?.error?.message || `Excel said ${res.status}`);
@@ -2827,8 +2843,9 @@ async function pushNewEvents(manual) {
       added.push(ev.name);
       localStorage.setItem('cf_new_events', JSON.stringify(newEvents)); localStorage.setItem('cf_events', JSON.stringify(events));
     }
-  } catch (e) { problem = e.message; }
-  finally { closeWorkbookSession(sessionId); changingSheet = false; }
+    eventsFailedAt = 0;
+  } catch (e) { problem = /abort|timeout|timed out/i.test(`${e.name} ${e.message}`) ? 'no answer. The workbook may be open somewhere' : e.message; eventsFailedAt = Date.now(); }
+  finally { closeWorkbookSession(sessionId); changingSheet = addingEvents = false; }
   if (missing.size) showToast(`Added, but not found in Excel: ${[...missing].join(', ')}`, 'error');
   else if (unfilled.size) showToast(`Added, but formulas didn’t fill in ${[...unfilled].join(', ')}. Copy them down from the row above`, 'error');
   else if (added.length) showToast(`✓ ${added.join(', ')} added to Excel`, 'success');
@@ -2927,7 +2944,7 @@ async function loadTrips() {
   const epoch = tripEpoch;
   try {
     const token = await silentToken();
-    const res = await fetch(`${base}/tables/${TRIP_TABLE}/range?$select=values`, { headers: { 'Authorization': `Bearer ${token}` } });
+    const res = await excelFetch(`${base}/tables/${TRIP_TABLE}/range?$select=values`, { headers: { 'Authorization': `Bearer ${token}` } });
     if (!res.ok && res.status !== 404) return;
     const next = res.ok ? parseTrips((await res.json()).values || [[]]) : []; // no such table: no trips
     if (epoch !== tripEpoch || busySending() || queue.some(i => i.uncertain && i.payload.currency)) return;
