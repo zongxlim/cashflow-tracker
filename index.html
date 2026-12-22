@@ -485,7 +485,7 @@
   <h3>Favorites, categories &amp; Monthly amounts</h3>
   <p class="desc" style="margin-bottom:14px;">These live in your Excel file, in the tables FavTable, CatTable and AppSettings. Edit them there, then reload.</p>
   <div class="bal-note" id="cfg-excel-status"></div>
-  <button class="btn-toggle" onclick="loadConfig(true); refreshEvents();">↻ Reload from Excel</button>
+  <button class="btn-toggle" onclick="loadConfig(true); refreshEvents(true);">↻ Reload from Excel</button>
 
   <div class="divider"></div>
   <p class="desc" style="font-size:10px;">Connection settings and pending entries are kept on this device only. Your data goes only to Microsoft.</p>
@@ -2745,7 +2745,7 @@ function renderSub2(selected = document.getElementById('f-sub2').value) {
   const names = eventNames();
   if (selected && selected !== '__new__' && !names.includes(selected)) names.unshift(selected); // e.g. since renamed in Excel
   const sel = document.getElementById('f-sub2');
-  sel.innerHTML = '<option value="">— none —</option><option value="__new__">＋ New event…</option>' + names.map(n => `<option value="${escHtml(n)}">${escHtml(n)}</option>`).join('');
+  sel.innerHTML = '<option value="">— none —</option><option value="__new__">＋ New event…</option>' + names.map(n => `<option value="${escHtml(n)}">${escHtml(n)}${newEvents.some(e => e.name === n) ? ' (not in Excel yet)' : ''}</option>`).join('');
   sel.value = selected === '__new__' ? '' : selected;
   document.getElementById('event-list').innerHTML = eventNames().map(n => `<option value="${escHtml(n)}"></option>`).join('');
 }
@@ -2832,13 +2832,14 @@ async function pushNewEvents(manual) {
   if (missing.size) showToast(`Added, but not found in Excel: ${[...missing].join(', ')}`, 'error');
   else if (unfilled.size) showToast(`Added, but formulas didn’t fill in ${[...unfilled].join(', ')}. Copy them down from the row above`, 'error');
   else if (added.length) showToast(`✓ ${added.join(', ')} added to Excel`, 'success');
-  else if (manual && problem) showToast(`Saved on the phone, not in Excel yet: ${problem}`, 'error');
+  else if (manual && problem) showToast(`Saved on the phone, not in Excel yet. It’s tried again when you reopen the app. Excel said: ${problem}`, 'error');
   renderSub2();
   loadTrips(); checkUnconfirmed(); // (both stand back while the tables are changing)
 }
 
 // Sign-in, returning to the app, reload, another file
-function refreshEvents() { loadEvents(); loadTrips(); pushNewEvents(); }
+// (manual = you tapped Reload, so it also says why a waiting event still can't be added)
+function refreshEvents(manual) { loadEvents(); loadTrips(); pushNewEvents(manual); }
 
 // ── Trips (Cash) ─────────────────────────────────────────────────────────────
 // Foreign money you hold on a trip. Everything is rows in CashTable, tagged with the trip name in Sub2:
