@@ -1677,7 +1677,7 @@ async function submitTransaction() {
   if (trip) sub2 = trip.name;
   let tripFields = {};
   const pot = cashTrip();
-  if (!pot && currentSheet === 'Cash' && isForeignAccount(method)) return showToast(`Set up ${method} in TripTable first, so its money isn’t counted as dollars`, 'error');
+  if (!pot && currentSheet === 'Cash' && isForeignAccount(method)) return showToast(`Set up ${method} in EventsLocalTable first, so its money isn’t counted as dollars`, 'error');
   if (pot) {
     const bad = tripSpendProblem(pot, cost, method, category);
     if (bad) return showToast(bad, 'error');
@@ -2708,13 +2708,13 @@ async function commitTransfer() {
 //   Convert   Method = the account it came from, no category, Cost = USD paid (fees included), Local = −received
 //   Spend     Method = anything that isn't an account, a category, Local = amount paid, Cost = its share in USD
 //   Back      like Convert with both signs reversed, plus a row for any difference
-// TripTable in Excel adds these up (Trip, Currency, Local left, USD left; anything in Done hides the trip).
+// EventsLocalTable in Excel adds these up (Event, Currency, Local left, USD left; anything in Done hides the trip).
 // An account held in a foreign currency (a Cash method ending in its code, like "PB (MYR)") works the same way with
-// its own TripTable row, named after the account. Its rows are found by Method instead of Sub2, Local is what its
+// its own EventsLocalTable row, named after the account. Its rows are found by Method instead of Sub2, Local is what its
 // balance runs on, and money coming in has both Cost and Local negative, as on any account.
 // A spend's USD = USD left × local ÷ local left, not a fixed rate: when the local money reaches 0 the USD
 // does too, to the cent, and later conversions or corrections made in Excel are picked up by the next entry.
-const TRIP_TABLE = 'TripTable';
+const TRIP_TABLE = 'EventsLocalTable';
 const TRIP_COLUMNS_MSG = 'Add the columns Local and Currency to the Cash table first';
 let trips = readJSON('cf_trips', []);              // [{ name, currency, local, usd }] as last read from Excel
 let tripName = localStorage.getItem('cf_trip') || ''; // the trip that's switched on (stays on between entries)
@@ -2749,7 +2749,7 @@ function tripLeft(t) {
 }
 const tripUsd = (left, local) => (local === left.local ? left.usd : round2(left.usd * local / left.local));
 
-// Rows just confirmed in Excel: count them until the next read of TripTable
+// Rows just confirmed in Excel: count them until the next read of EventsLocalTable
 function settleTrips(items) {
   const mine = items.filter(i => i.payload.currency);
   if (!mine.length) return;
@@ -2762,7 +2762,7 @@ function settleTrips(items) {
 function parseTrips(values) {
   const num = v => (typeof v === 'number' ? round2(v) : parseFloat(v) || 0);
   return tableRows(values)
-    .map(r => ({ name: String(r.trip ?? '').trim(), currency: String(r.currency ?? '').trim().toUpperCase(), local: num(r['local left']), usd: num(r['usd left']), done: String(r.done ?? '').trim() }))
+    .map(r => ({ name: String(r.event ?? '').trim(), currency: String(r.currency ?? '').trim().toUpperCase(), local: num(r['local left']), usd: num(r['usd left']), done: String(r.done ?? '').trim() }))
     .filter(t => t.name && t.currency && !t.done)
     .map(({ done, ...t }) => t);
 }

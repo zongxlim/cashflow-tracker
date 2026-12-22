@@ -912,12 +912,12 @@ g('balance-section').style.display='none'; g('analysis-section').style.display='
 store.cf_file_path='a.xlsx'; store.cf_table_cash='CashTable'; store.cf_table_credit='CreditTable';
 msalInstance={getAllAccounts:()=>[{}],acquireTokenSilent:async()=>({accessToken:'tok'})};
 const FULL=['Date','Venue','Activities','Method','Category','Sub','Sub2','Sub3','Cost','Checking','Remarks','Inputted','Uploaded','Local','Currency']; let COLS=FULL;
-let sheet=[], list=[], mode='', hook=null; // list = TripTable rows typed by the owner: [trip, currency, done]
+let sheet=[], list=[], mode='', hook=null; // list = EventsLocalTable rows typed by the owner: [event, currency, done]
 const at=(r,n)=>r[COLS.indexOf(n)], cents=n=>Math.round((n+Number.EPSILON)*100)/100;
-// What the TripTable formulas in Excel work out
+// What the EventsLocalTable formulas in Excel work out
 const left=name=>{ const rows=sheet.filter(r=>at(r,'Sub2')===name && at(r,'Local')!=null && at(r,'Local')!==''); return { local:cents(-rows.reduce((s,r)=>s+at(r,'Local'),0)), usd:cents(rows.reduce((s,r)=>s+(at(r,'Category')?-1:1)*at(r,'Cost'),0)) }; };
 global.fetch=async(url,opt={})=>{ const u=decodeURIComponent(url), r=(s,b)=>({ok:s<300,status:s,json:async()=>b});
-  if(u.includes('TripTable')){ const body=list?r(200,{values:[['Trip','Currency','Local left','USD left','Done'],...list.map(([n,c,d])=>[n,c,left(n).local,left(n).usd,d||''])]}):r(404,{}); if(hook) hook(); return body; }
+  if(u.includes('EventsLocalTable')){ const body=list?r(200,{values:[['Event','Currency','Local left','USD left','Done'],...list.map(([n,c,d])=>[n,c,left(n).local,left(n).usd,d||''])]}):r(404,{}); if(hook) hook(); return body; }
   if(/\/columns(\?\$select=name)?$/.test(u)) return r(200,{value:COLS.map(name=>({name}))});
   if(u.includes('dataBodyRange')) { const n=u.match(/columns\/([^/]+)\//)[1]; return r(200,{values:sheet.map(x=>[at(x,n)])}); }
   if(u.endsWith('/rows/add')) { const v=JSON.parse(opt.body).values; if(mode!=='lost') sheet.push(...v); if(mode) throw new Error('dropped'); return r(201,{}); }
@@ -927,8 +927,8 @@ const T='Testland 2027';
 const spend=async(amt,cat='F&D',method='__other__',custom='friend')=>{ switchSheet('Cash'); g('f-date').value='2027-03-05'; g('f-cost').value=amt; g('f-venue').value='Stall'; g('f-method').value=method; g('f-method-custom').value=custom; g('f-category').value=cat; await submitTransaction(); };
 const convert=async(dir,usd,local,acct='Checking')=>{ openConvert(); g('x-dir').value=dir; g('x-account').value=acct; g('x-usd').value=usd; g('x-local').value=local; await commitConvert(); };
 
-// No TripTable → feature invisible
-list=null; await loadTrips(); renderTrip(); ok(g('trip-bar').style.display==='none' && trips.length===0,'no TripTable → nothing shows');
+// No EventsLocalTable → feature invisible
+list=null; await loadTrips(); renderTrip(); ok(g('trip-bar').style.display==='none' && trips.length===0,'no EventsLocalTable → nothing shows');
 list=[[T,'myr'],['Old trip','THB','x'],['','EUR'],['No currency','']]; await loadTrips();
 ok(trips.length===1 && trips[0].currency==='MYR' && g('trip-bar').style.display==='' ,'trips read; Done, unnamed and currency-less rows skipped');
 switchSheet('Cash'); toggleTrip(0); await settle(); ok(store.cf_trip===T && g('trip-bar').innerHTML.includes('MYR 0.00 left') && g('cost-cur').textContent.includes('MYR'),'trip on: shows what is left, cost is in MYR');
@@ -992,12 +992,12 @@ g('balance-section').style.display='none'; g('analysis-section').style.display='
 store.cf_file_path='a.xlsx'; store.cf_table_cash='CashTable'; msalInstance={getAllAccounts:()=>[{}],acquireTokenSilent:async()=>({accessToken:'tok'})};
 const COLS=['Date','Method','Category','Sub2','Cost','PB (MYR)','Local','Currency','Inputted','Uploaded']; const PB='PB (MYR)', T='Testland 2027';
 let sheet=[], list=[[T,'MYR'],[PB,'MYR']], reads=[]; const at=(r,n)=>r[COLS.indexOf(n)]||0, cents=n=>Math.round((n+Number.EPSILON)*100)/100;
-// The TripTable formulas (one pair for trips and accounts)
+// The EventsLocalTable formulas (one pair for trips and accounts)
 const left=n=>{ const L=sheet.filter(r=>at(r,'Sub2')===n && at(r,'Method')!==PB && r[COLS.indexOf('Local')]!=null), M=sheet.filter(r=>at(r,'Method')===n), sum=(l,k)=>l.reduce((s,r)=>s+at(r,k),0);
   return { local:cents(-sum(L,'Local')-sum(M,'Local')), usd:cents(sum(L.filter(r=>!at(r,'Category')),'Cost')-sum(L.filter(r=>at(r,'Category')),'Cost')-sum(M,'Cost')) }; };
 const balance=()=>cents(-sheet.reduce((s,r)=>s+(at(r,'Method')===PB?at(r,'Local'):0),0));
 global.fetch=async(url,opt={})=>{ const u=decodeURIComponent(url), r=(s,b)=>({ok:s<300,status:s,json:async()=>b});
-  if(u.includes('TripTable')) return r(200,{values:[['Trip','Currency','Local left','USD left','Done'],...list.map(([n,c])=>[n,c,left(n).local,left(n).usd,''])]});
+  if(u.includes('EventsLocalTable')) return r(200,{values:[['Event','Currency','Local left','USD left','Done'],...list.map(([n,c])=>[n,c,left(n).local,left(n).usd,''])]});
   if(/\/columns(\?\$select=name)?$/.test(u)) return r(200,{value:COLS.map(name=>({name}))});
   if(u.includes('dataBodyRange')) { const n=u.match(/columns\/([^/]+)\//)[1]; reads.push(n); return r(200,{values:sheet.map(x=>[x[COLS.indexOf(n)]])}); }
   if(u.endsWith('/rows/add')) { sheet.push(...JSON.parse(opt.body).values); return r(201,{}); } throw new Error('unexpected '+u); };
@@ -1005,7 +1005,7 @@ const spend=async(amt,method,cat='F&D',custom='')=>{ switchSheet('Cash'); g('f-d
 const convert=async(dir,usd,local)=>{ openConvert(); g('x-dir').value=dir; g('x-account').value='Checking'; g('x-usd').value=usd; g('x-local').value=local; await commitConvert(); };
 ok(isForeignAccount('pb (myr)') && !isForeignAccount('Checking') && !isForeignAccount('friend (abc)') && !isForeignAccount('HSA Reimb'),'only a Cash account ending in a currency code counts');
 // Not set up → never written as dollars
-switchSheet('Cash'); await spend('50.00',PB); ok(queue.length===0 && toasts.at(-1).includes('TripTable'),'not in TripTable → blocked, not counted as dollars');
+switchSheet('Cash'); await spend('50.00',PB); ok(queue.length===0 && toasts.at(-1).includes('EventsLocalTable'),'not in EventsLocalTable → blocked, not counted as dollars');
 // Opening balance typed in Excel: MYR 10,000 worth $2,400
 sheet=[[46000,PB,'','',-2400,null,-10000,'MYR','','']]; await loadTrips();
 ok(trips.length===2 && JSON.stringify(left(PB))==='{"local":10000,"usd":2400}' && balance()===10000,'opening row: MYR 10,000 / $2,400');
