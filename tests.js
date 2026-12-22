@@ -365,7 +365,7 @@ const CASH={cols:['Date','Method','Cost','Checking'],date:[C+1],method:['Checkin
 const T={CashTable:CASH,CreditTable:CREDIT}; let failCols=false, calls=0;
 global.fetch=async(url)=>{ calls++; const u=decodeURIComponent(url); const tn=(u.match(/tables\/([^/]+)\//)||[])[1]; const tb=T[tn]; const r=(s,b)=>({ok:s<300,status:s,json:async()=>b});
   if(/\/columns(\?\$select=name)?$/.test(u)) return r(200,{value:tb.cols.map(name=>({name}))});
-  if(u.endsWith('/range/lastRow')) return r(200,{values:[tb.last]});
+  if(u.includes('/range/lastRow')) return r(200,{values:[tb.last]});
   const col=(u.match(/columns\/([^/]+)\/dataBodyRange/)||[])[1];
   if(col){ if(failCols) return r(500,{}); const key={Date:'date',Method:'method',Cost:'cost'}[col]; return r(200,{values:tb[key].map(v=>[v])}); }
   throw new Error('unexpected '+u); };
@@ -588,7 +588,7 @@ global.fetch=async(url)=>{ const u=decodeURIComponent(url); const r=(s,b)=>({ok:
   const tn=(u.match(/tables\/([^/]+)\//)||[])[1]; const tb=T[tn];
   if(tn==='RetireTable' && retireFail) return r(404,{error:{message:'x'}});
   if(/\/columns(\?\$select=name)?$/.test(u)) return r(200,{value:tb.cols.map(name=>({name}))});
-  if(u.endsWith('/range/lastRow')) return r(200,{values:[tb.last]});
+  if(u.includes('/range/lastRow')) return r(200,{values:[tb.last]});
   const col=(u.match(/columns\/([^/]+)\/dataBodyRange/)||[])[1];
   if(col){ const key={Date:'date',Method:'method',Cost:'cost'}[col]; return r(200,{values:tb[key].map(v=>[v])}); }
   throw new Error('unexpected '+u); };
@@ -630,7 +630,7 @@ let calls=[], rowsFail=false;
 global.fetch=async(url,opt={})=>{ const u=decodeURIComponent(url); calls.push(u); const r=(s,b)=>({ok:s<300,status:s,json:async()=>b}); const tn=(u.match(/tables\/([^/]+)\//)||[])[1];
   if(u.includes('TravelTable')) return r(404,{});
   if(/\/columns(\?\$select=name)?$/.test(u)) return r(200,{value:COLS[tn].map(name=>({name}))});
-  if(u.endsWith('/range/lastRow')) return rowsFail ? r(500,{}) : r(200,{values:[COLS[tn].map((c,i)=>i<3?'':100)]});
+  if(u.includes('/range/lastRow')) return rowsFail ? r(500,{}) : r(200,{values:[COLS[tn].map((c,i)=>i<3?'':100)]});
   if(u.includes('dataBodyRange')) return r(200,{values:[['']]});
   if(u.endsWith('/rows/add')) return r(201,{});
   if(u.endsWith('/createSession')) return r(201,{id:'S'}); if(u.endsWith('/closeSession')) return r(204,{});
@@ -761,9 +761,9 @@ global.fetch=async(url,opt={})=>{ const u=decodeURIComponent(url), method=opt.me
   if(u.includes('/usedRange')) return r(200,{columnIndex:0,columnCount:9});
   const m=u.match(/range\(address='([A-Z]*)(\d+):([A-Z]*)(\d+)'\)(\/insert)?/); if(!m) throw new Error('unexpected '+u);
   const row=+m[2]-1;
-  if(m[5]) { seen.busy=busySending(); if(fail.insert) return r(500,{error:{message:'no'}}); if(m[1]||m[3]||body.shift!=='Down') throw new Error('not a whole row'); grid.splice(row,0,blank()); return r(200,{}); }
+  if(m[5]) { seen.busy=busySending(); if(fail.insert) return r(fail.insert===true?400:fail.insert,{error:{message:'no'}}); if(m[1]||m[3]||body.shift!=='Down') throw new Error('not a whole row'); grid.splice(row,0,blank()); return r(200,{}); }
   if(method==='GET') return r(200,{formulasR1C1:[grid[row].slice(col(m[1]),col(m[3])+1)]});
-  if(method==='PATCH') { if(fail.fill && body.formulasR1C1) return r(500,{error:{message:'no'}});
+  if(method==='PATCH') { if((fail.fill && body.formulasR1C1)||(fail.relabel && body.values)) return r(500,{error:{message:'no'}});
     const cells=(body.formulasR1C1||body.values)[0]; if(cells.length!==col(m[3])-col(m[1])+1) throw new Error('size mismatch');
     cells.forEach((c,k)=>{ if(c!==null) grid[row][col(m[1])+k]=c; }); return r(200,{}); }
   throw new Error('unexpected '+method+' '+u); };
@@ -822,6 +822,9 @@ await start([[2026,8],[2026,9]],[2026,10]); fail.table=true; snap=JSON.stringify
 ok(JSON.stringify(grid)===snap && toasts.some(t=>t.startsWith('Nothing was changed: busy')),'Excel refuses the first read → nothing changed, reason shown'); fail={};
 await start([[2026,8],[2026,9]],[2026,10]); fail.insert=true; snap=JSON.stringify(grid); await startNewMonth();
 ok(JSON.stringify(grid)===snap && writes().length===1 && toasts.some(t=>t.startsWith('Nothing was changed')),'insert refused → nothing changed, no fill attempted'); fail={};
+await start([[2026,8],[2026,9]],[2026,10]); fail.insert=504; await startNewMonth(); ok(toasts.some(t=>t.includes('didn’t confirm') && t.includes('blank row')) && !toasts.some(t=>t.startsWith('Nothing was changed')) && busySending()===false,'no clear answer to the insert → says to look, not "nothing changed"'); fail={};
+await start([[2026,8],[2026,9]],[2026,10]); fail.relabel=true; await startNewMonth(); ok(toasts.some(t=>t.includes('Oct 2026 row was added') && t.includes('to Nov 2026')) && !toasts.some(t=>t.startsWith('Nothing was changed')),'last step fails → says the row was added and what is left to do'); fail={};
+{ const keep=msalInstance.acquireTokenSilent; analysisCache=null; msalInstance.acquireTokenSilent=async()=>{throw Object.assign(new Error('x'),{errorCode:'network_error'});}; await loadAnalysis(); msalInstance.acquireTokenSilent=keep; ok(g('analysis-main').innerHTML.includes('try again'),'Analysis on a bad connection → says so, not "Loading…" forever'); }
 await start([[2026,8],[2026,9]],[2026,10]); fail.fill=true; await startNewMonth();
 ok(grid[4].every(c=>c==='') && JSON.stringify(grid[6].slice(1,3))==='[2026,10]' && toasts.some(t=>t.includes('blank row was added')) && busySending()===false && calls.some(c=>c.u.endsWith('/closeSession')),'fill refused after the insert → says a blank row was added and how to fix it; last row not relabelled'); fail={};
 
@@ -910,6 +913,7 @@ reset(); queueMode=false; mode='late'; await commitRows([row('Cash',1)],'x'); aw
   },
 
   'Trips (foreign cash)': async () => {
+const load0=loadTrips; loadTrips=()=>{tripsSettledAt=0;return load0(true);}; // (these suites change Excel by hand, so no waiting between reads)
 let toasts=[]; showToast=m=>toasts.push(m); global.setTimeout=()=>0; const g=id=>document.getElementById(id); renderHistory=()=>{};
 g('balance-section').style.display='none'; g('analysis-section').style.display='none';
 store.cf_file_path='a.xlsx'; store.cf_table_cash='CashTable'; store.cf_table_credit='CreditTable';
@@ -1001,6 +1005,7 @@ g('cfg-file-path').value='b.xlsx'; list=null; saveConfig(); ok(trips.length===0 
   },
 
   'Account held in a foreign currency (PB)': async () => {
+const load0=loadTrips; loadTrips=()=>{tripsSettledAt=0;return load0(true);}; // (these suites change Excel by hand, so no waiting between reads)
 let toasts=[]; showToast=m=>toasts.push(m); global.setTimeout=()=>0; const g=id=>document.getElementById(id); renderHistory=()=>{};
 g('balance-section').style.display='none'; g('analysis-section').style.display='none';
 store.cf_file_path='a.xlsx'; store.cf_table_cash='CashTable'; msalInstance={getAllAccounts:()=>[{}],acquireTokenSilent:async()=>({accessToken:'tok'})};
@@ -1059,17 +1064,20 @@ queue=[{sheet:'Cash',payload:{date:'2027-01-01',venue:'V',method:'Checking',cate
 // Balances: Today leaves out future PB rows in MYR
 const f=new Date(); f.setDate(f.getDate()+5); const fs=excelSerial(f.getFullYear(),f.getMonth()+1,f.getDate()); sheet=[[46000,PB,'','',-2400,null,-10000,'MYR','',''],[fs,PB,'F&D','',24,null,100,'MYR','','']]; reads=[]; let fut=await getFutureSums('Cash'); ok(fut.sums['pb (myr)']===100 && reads.includes('Local'),'future PB row counted in MYR, not USD');
 sheet=[[46000,PB,'','',-2400,null,-10000,'MYR','','']]; reads=[]; await getFutureSums('Cash'); ok(!reads.includes('Local'),'no future PB row → no extra read');
+const n0=new Date(); sheet.push([excelSerial(n0.getFullYear(),n0.getMonth()+1,n0.getDate()),PB,'F&D','',12,null,50,'MYR','','']); reads=[]; await getFutureSums('Cash'); ok(!reads.includes('Local'),'…nor for one dated today');
 ok(renderBalCard(PB,9750).includes('>9,750.00<') && renderBalCard('Checking',5).includes('$5.00'),'PB shown without a dollar sign');
   },
 
   'Events: Sub2 list + adding from the phone': async () => {
+const load0=loadTrips; loadTrips=()=>{tripsSettledAt=0;return load0(true);}; // (these suites change Excel by hand, so no waiting between reads)
+const ev0=loadEvents; loadEvents=()=>ev0(true);
 let toasts=[]; showToast=m=>toasts.push(m); global.setTimeout=()=>0; const g=id=>document.getElementById(id); renderHistory=()=>{};
 g('balance-section').style.display='none'; g('analysis-section').style.display='none';
 store.cf_file_path='a.xlsx'; store.cf_table_cash='CashTable'; msalInstance={getAllAccounts:()=>[{}],acquireTokenSilent:async()=>({accessToken:'tok'})};
 let fill=true, T={}, posts=[], failOn='', drop='', busy=[];
 const fresh=()=>{ T={ EventsSub2:[['Events (Sub2)'],['Fair 2025'],['Concert'],['']], EventsTable:[['Event','First date','Pay','Total Spending'],['Fair 2025',1,0,5],['Concert',2,0,9]], EventsLocalTable:[['Event','Currency','Local left','USD left','Done']] }; posts=[]; failOn=''; drop=''; newEvents=[]; events=[]; trips=[]; tripName=''; queue=[]; toasts=[]; eventsFailedAt=0; delete store.cf_new_events; };
 global.fetch=async(url,opt={})=>{ const u=decodeURIComponent(url), r=(s,b)=>({ok:s<300,status:s,json:async()=>b}); if(u.endsWith('Session')) return r(201,{id:'S'}); const tn=(u.match(/tables\/([^/]+)\//)||[])[1];
-  if(!T[tn]) return r(404,{}); if(u.includes('/range?')) return r(200,{values:T[tn]});
+  if(!T[tn]) return r(404,{}); if(u.includes('/range?')) return r(200,{values:T[tn].map(x=>[...x])}); if(u.includes('/range/lastRow')) return r(200,{values:[T[tn].at(-1)]});
   if(u.endsWith('/rows/add')) { busy.push(busySending()); if(failOn===tn) return r(400,{error:{message:'cells would shift'}}); const v=JSON.parse(opt.body).values[0]; if(v.length!==T[tn][0].length) throw new Error('width'); posts.push(tn); T[tn].push(v.map((x,k)=>x===null?(fill&&!(tn==='EventsLocalTable'&&k===4)?0:''):x)); if(drop===tn) throw new Error('dropped'); return r(201,{}); }
   throw new Error('unexpected '+u); };
 const settle=async()=>{ for(let i=0;i<60;i++) await new Promise(r=>setImmediate(r)); };
@@ -1106,6 +1114,62 @@ renderSub2('Renamed since'); ok(order().includes('Renamed since') && g('f-sub2')
 // Formula not filled down in EventsLocalTable
 T.EventsLocalTable.push(['Concert','THB','','','']); await loadTrips(); toggleTrip(0); switchSheet('Cash'); ok(g('trip-bar').innerHTML.includes('Fill its formulas'),'empty Local left → says so instead of showing 0');
 T.EventsLocalTable=[T.EventsLocalTable[0],['Concert ','THB',50,2,'']]; await loadTrips(); ok(tripBroken(trips[0]).includes('extra space'),'a stray space in the name → says so');
+  },
+
+  'Holding up when things go wrong': async () => {
+let toasts=[]; showToast=m=>toasts.push(m); global.setTimeout=()=>0; const g=id=>document.getElementById(id); renderHistory=()=>{}; g('balance-section').style.display='none'; g('analysis-section').style.display='none';
+store.cf_file_path='a.xlsx'; store.cf_table_cash='CashTable'; store.cf_table_credit='CreditTable';
+let redirects=0, tokenError=null; msalInstance={getAllAccounts:()=>[{}],acquireTokenSilent:async()=>{ if(tokenError) throw tokenError; return {accessToken:'tok'}; },acquireTokenRedirect:()=>{redirects++;},loginRedirect:()=>{redirects++;}};
+const settle=async()=>{ for(let i=0;i<60;i++) await new Promise(r=>setImmediate(r)); };
+let COLS=['Date','Cost','Inputted','Uploaded'], calls=[], posts=[], hold=null, T={EventsSub2:[['E'],['Old']],EventsTable:[['Event','Pay'],['Old',0]],EventsLocalTable:[['Event','Currency','Local left','USD left','Done'],['Trip','MYR',400,100,'']]};
+global.fetch=async(url,opt={})=>{ const u=decodeURIComponent(url), r=(s,b)=>({ok:s<300,status:s,json:async()=>b}); calls.push(u); const tn=(u.match(/tables\/([^/]+)\//)||[])[1]; if(u.endsWith('Session')) return r(201,{id:'S'});
+ if(/\/columns(\?\$select=name)?$/.test(u)) return r(200,{value:COLS.map(name=>({name}))}); if(u.includes('dataBodyRange')) return r(200,{values:[['']]});
+ if(u.endsWith('/rows/add')) { if(hold) await hold; const v=JSON.parse(opt.body).values; if(T[tn]) T[tn].push(v[0].map(x=>x===null?0:x)); else if(v[0].length!==COLS.length) return r(400,{error:{message:'wrong width'}}); posts.push({tn,v}); return r(201,{}); }
+ if(T[tn]&&u.includes('lastRow')) return r(200,{values:[T[tn].at(-1)]}); return T[tn]?r(200,{values:T[tn].map(x=>[...x])}):r(404,{}); };
+const row=c=>({sheet:'Cash',payload:{date:'2026-12-21',cost:c,inputted:'i'+c}});
+// A bad connection is not an expired sign-in
+tokenError=Object.assign(new Error('x'),{errorCode:'network_error'}); ok(await getToken()===null && redirects===0 && toasts.at(-1).includes('reach Microsoft'),'network trouble while signing in quietly → says so, never throws you to the sign-in page');
+queue=[row(1)]; await syncQueue(); ok(queue.length===1 && !queue[0].uncertain && !toasts.at(-1).includes('expired') && !isSyncing,'same during a sync → kept, not "sign-in expired"');
+tokenError=new Error('interaction_required'); await getToken(); ok(redirects===1,'really expired → sign-in page, as before'); tokenError=null;
+// A column added in Excel while the app is open
+queue=[row(2)]; columnCache={CashTable:['Date','Cost','Uploaded']}; await syncQueue(); ok(queue.length===1 && !columnCache.CashTable,'Excel rejects the old column list → forgotten'); await syncQueue(); ok(queue.length===0 && posts.at(-1).v[0].length===4 && posts.at(-1).v[0][2]==='i2','next try reads it again and lands in the right columns');
+columnTime.CashTable=Date.now()-700000; columnCache.CashTable=['Cost','Date','Inputted','Uploaded']; queue=[row(3)]; await syncQueue(); ok(posts.at(-1).v[0][1]===3,'column order older than 10 minutes is never trusted (moved columns)');
+// A sync always ends
+queue=[row(4)]; const b0=batchBySheet; batchBySheet=()=>{throw new Error('boom');}; await syncQueue().catch(()=>{}); batchBySheet=b0; ok(!isSyncing && !busySending(),'an unexpected error can’t leave it "syncing"');
+// One change at a time
+queue=[]; queueMode=false; isSyncing=true; posts=[]; await commitRows([row(5)],'x'); isSyncing=false; ok(!posts.length && queue.length===1,'queue mode off, but a sync is running → queued, not sent alongside'); writesInFlight=1; await syncQueue(); writesInFlight=0; ok(!posts.length,'Sync while a direct entry is being sent → waits'); queueMode=true;
+// Sync tapped while an event is being added
+newEvents=[{name:'New one',currency:''}]; let go; hold=new Promise(r=>go=r); posts=[]; const p=pushNewEvents(true); await settle(); await syncQueue(); ok(toasts.at(-1).includes('first, then syncing') && !posts.some(x=>x.tn==='CashTable'),'Sync during an event → told it will follow'); hold=null; go(); await p; await settle(); ok(queue.length===0 && !newEvents.length && posts.at(-1).tn==='CashTable','…and it does, on its own');
+// Old figures right after a sync, and needless reads
+trips=[{name:'Trip',currency:'MYR',local:400,usd:100}]; tripsSettledAt=0; tripsLoadedAt=0; settleTrips([{sheet:'Cash',payload:{sub2:'Trip',currency:'MYR',local:40,cost:10,category:'F&D'}}]); await loadTrips(true); ok(trips[0].local===360,'for a minute after a sync, Excel’s older figures don’t undo it');
+tripsSettledAt=0; eventsFailedAt=0; await loadTrips(true); await loadEvents(true); calls=[]; refreshEvents(); await settle(); ok(!calls.length,'coming back to the app a moment later → no repeated reads'); refreshEvents(true); await settle(); ok(calls.length===2,'Reload always reads');
+// Answers for a file you just switched away from
+trips=[]; events=['mine']; tripsLoadedAt=eventsLoadedAt=0; const l1=loadTrips(true), l2=loadEvents(true); store.cf_file_path='b.xlsx'; await l1; await l2; ok(!trips.length && events.join()==='mine','late answers from the previous workbook are ignored');
+  },
+
+  'Rest of the app: dates, setup, Pay, Monthly': async () => {
+let toasts=[]; showToast=m=>toasts.push(m); global.setTimeout=()=>0; global.confirm=()=>true; const g=id=>document.getElementById(id); renderHistory=()=>{}; const settle=async()=>{ for(let i=0;i<40;i++) await new Promise(r=>setImmediate(r)); };
+store.cf_file_path='a.xlsx'; store.cf_table_cash='CashTable'; store.cf_table_credit='CreditTable'; msalInstance={getAllAccounts:()=>[{}],acquireTokenSilent:async()=>({accessToken:'tok'})};
+let hold=null, down=false, calls=[]; const C=['Date','Method','Cost','WF','Inputted','Uploaded'];
+global.fetch=async(url,opt={})=>{ const u=decodeURIComponent(url), r=(s,b)=>({ok:s<300,status:s,json:async()=>b}); calls.push(u); if(down) throw new Error('down'); if(hold) await hold; if(/\/columns(\?\$select=name)?$/.test(u)) return r(200,{value:C.map(name=>({name}))}); if(u.includes('lastRow')) return r(200,{values:[['','','',300,'','']]}); if(u.includes('dataBodyRange')) return r(200,{values:[['']]}); if(u.endsWith('/rows/add')) return r(201,{}); return r(404,{}); };
+// Open overnight
+const RD=Date; let day=21; global.Date=class extends RD{constructor(...a){ if(a.length) super(...a); else super(2026,11,day,9);} static now(){return new RD(2026,11,day,9).getTime();}};
+switchSheet('Credit'); resetForm(); formDay=''; newDay(); ok(g('f-date').value==='2026-12-21','opens on today'); day=22; newDay(); ok(g('f-date').value==='2026-12-22','still open the next day → date moves on');
+g('f-venue').value='Half typed'; day=23; newDay(); ok(g('f-date').value==='2026-12-22','…not under an entry in progress'); resetForm(); g('f-date').value='2026-12-01'; day=24; newDay(); ok(g('f-date').value==='2026-12-01','…nor a date you chose'); global.Date=RD; resetForm();
+// A background reload while looking at Balances
+g('f-venue').value='Typed'; let tabs=[]; const s0=switchSheet; switchSheet=x=>{tabs.push(x);return s0(x);}; applyConfig({...config,settings:{...config.settings,extra:[{from:'',value:1}]}}); ok(!tabs.length && g('f-venue').value==='Typed','settings reload in the background → stays on your tab, entry kept'); switchSheet=s0; resetForm();
+// Saving setup
+trips=[{name:'T',currency:'MYR',local:1,usd:1}]; events=['E']; balanceCache={Cash:{},Credit:{}}; g('cfg-client-id').value=''; g('cfg-file-path').value='a.xlsx'; calls=[]; saveConfig(); ok(trips.length===1 && events.length===1 && balanceCache && !calls.length,'Save without changes → nothing thrown away or reloaded');
+g('cfg-file-path').value='b.xlsx'; calls=[]; configLoadedAt=Date.now(); saveConfig(); await settle(); ok(!trips.length && calls.some(u=>u.includes('b.xlsx') && u.includes('AppSettings')),'another file → its own settings and favorites are read too');
+// Pay favorite
+const pay=favorites.findIndex(f=>f.label==='Discover Pay'); balanceCache=null; columnCache={}; let go; hold=new Promise(r=>go=r); applyFav(pay); g('f-cost').value='55.00'; hold=null; go(); await settle(); ok(g('f-cost').value==='55.00','amount typed while the balance loads → kept'); resetForm();
+down=true; balanceCache=null; columnCache={}; toasts=[]; applyFav(pay); await settle(); ok(toasts.some(x=>x.includes('type the amount')),'balance can’t be read → says so'); down=false; resetForm();
+// Monthly
+columnCache={}; queueMode=false; monthly={}; viewMonth='2026-11'; g('m-amt').value='30.00'; g('m-date').value='2026-11-22'; hold=new Promise(r=>go=r); const p=commitMonthly('internet'); viewMonth='2026-12'; hold=null; go(); await p; ok(monthly['2026-11'] && monthly['2026-11'].internet && !monthly['2026-12'],'paged on while it was being sent → checkmark stays with its month'); queueMode=true;
+// Numbers Excel holds as text
+config.settings=parseSettings([['Key','From','Value'],['savings.amount','','$2,100.50'],['pay.amount','',4000]]); ok(cfgNum('savings.amount')===2100.5 && cfgNum('pay.amount')===4000 && cfgNum('none')===undefined,'"$2,100.50" stored as text → 2100.50, not 2');
+// Method typed by hand
+switchSheet('Cash'); trips=[{name:'PB (MYR)',currency:'MYR',local:100,usd:24}]; g('f-method').value='__other__'; g('f-method-custom').value='pb (myr)'; renderTrip(); ok(g('cost-cur').textContent.includes('MYR'),'PB typed under Other… → cost is in MYR, as when picked');
   },
 };
 

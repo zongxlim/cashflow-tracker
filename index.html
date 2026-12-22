@@ -339,7 +339,7 @@
 
   <!-- Balance Dashboard -->
   <div class="balance-section" id="balance-section" style="display:none;">
-    <div class="fav-label">Balances <span id="bal-refresh" onclick="loadBalances()" style="cursor:pointer;color:var(--accent);margin-left:8px;">↻</span></div>
+    <div class="fav-label">Balances <span onclick="loadBalances()" style="cursor:pointer;color:var(--accent);margin-left:8px;">↻</span></div>
     <div class="bal-mode">
       <button id="bal-mode-today" class="active" onclick="setBalMode('today')">Today</button>
       <button id="bal-mode-all" onclick="setBalMode('all')">All</button>
@@ -382,7 +382,7 @@
       <div class="field">
         <label>Method</label>
         <select id="f-method" onchange="onMethodChange()"><option value="">— select —</option></select>
-        <input type="text" id="f-method-custom" class="custom-input" placeholder="Type method…">
+        <input type="text" id="f-method-custom" class="custom-input" placeholder="Type method…" oninput="renderTrip()">
       </div>
       <div class="field">
         <label>Account → column</label>
@@ -432,7 +432,7 @@
   <div class="divider"></div>
 
   <h3>Microsoft Account</h3>
-  <div id="auth-section">
+  <div>
     <button class="btn-ms-signin" id="btn-signin" onclick="login()">
       <svg width="18" height="18" viewBox="0 0 21 21"><rect x="1" y="1" width="9" height="9" fill="#f25022"/><rect x="11" y="1" width="9" height="9" fill="#7fba00"/><rect x="1" y="11" width="9" height="9" fill="#00a4ef"/><rect x="11" y="11" width="9" height="9" fill="#ffb900"/></svg>
       Sign in with Microsoft
@@ -644,7 +644,7 @@ function parseFavorites(values) {
     const group = (FAV_SECTIONS.find(([, re]) => re.test(text('section').toLowerCase())) || [])[0];
     // Activities keeps a space at the end ("Parking by "), for chips whose text you finish yourself
     const f = { label: text('label'), sheet, venue: text('venue'), activities: String(r.activities ?? '').trimStart(), method: text('method'),
-      category: text('category'), sub: text('sub'), cost: parseFloat(r.cost) || 0, remarks: text('remarks') };
+      category: text('category'), sub: text('sub'), cost: toNum(r.cost) || 0, remarks: text('remarks') };
     if (group) f.group = group;
     if (group === 'cb') f.negativeDefault = true;
     if (group === 'pay') {
@@ -685,7 +685,8 @@ function cfg(key, month) {
   return hit ? hit.value : undefined;
 }
 const cfgText = (key, month) => { const v = cfg(key, month); return v == null ? '' : String(v); };
-const cfgNum = (key, month) => { const n = parseFloat(cfg(key, month)); return isNaN(n) ? undefined : n; };
+const toNum = v => (typeof v === 'number' ? v : parseFloat(String(v ?? '').replace(/[$,\s]/g, ''))); // "$2,100" stored as text → 2100
+const cfgNum = (key, month) => { const n = toNum(cfg(key, month)); return isNaN(n) ? undefined : n; };
 
 // Reads the three tables. Quiet unless you tapped Reload; never signs in or redirects.
 let configLoadedAt = 0;
@@ -712,6 +713,7 @@ async function loadConfig(manual) {
       if (values && values.length) { next[part] = parse[part](values); got++; }
     } catch (e) { /* keep what's on the phone */ }
   }));
+  if (base !== workbookBase()) return false; // you switched files meanwhile
   if (!got && !next.missing.length) { configLoadedAt = 0; return stop('Couldn’t reach Excel — try again'); }
   if (got) next.loaded = new Date().toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
   // Once everything comes from Excel, the copies older versions kept on the phone aren't needed
@@ -779,8 +781,7 @@ function nowStamp(d = new Date()) {
 
 function round2(n) { return Math.round(n * 100) / 100; }
 
-// Typing without a dot means cents: 1234 → 12.34. With a dot it's taken as-is.
-// No dot typed = cents (1234 → 12.34), or whole units for a currency without cents (decimals 0)
+// No dot typed = cents (1234 → 12.34), or whole units for a currency without cents (decimals 0). With a dot, as typed.
 function parseMoneyInput(str, decimals = 2) {
   const raw = String(str || '').trim().replace(/,/g, '');
   if (!raw) return NaN;
@@ -842,8 +843,7 @@ function initMsal() {
 
 async function silentLogin(account) {
   try {
-    const res = await msalInstance.acquireTokenSilent({ scopes: ['Files.ReadWrite'], account });
-    accessToken = res.accessToken;
+    await silentToken();
     updateAuthUI(true, account.username);
     warmUp(); loadConfig(); checkUnconfirmed(); refreshEvents();
   } catch (e) { /* needs interactive */ }
@@ -865,28 +865,29 @@ async function logout() {
   msalInstance.logoutRedirect();
 }
 
-// For background reads: a token without ever showing a sign-in page (throws if that isn't possible)
+// A token without ever showing a sign-in page (throws if that isn't possible). Given up after 30 seconds.
 async function silentToken() {
-  const res = await msalInstance.acquireTokenSilent({ scopes: ['Files.ReadWrite'], account: msalInstance.getAllAccounts()[0] });
+  const ask = msalInstance.acquireTokenSilent({ scopes: ['Files.ReadWrite'], account: msalInstance.getAllAccounts()[0] });
+  const signal = timeLimit(30000);
+  const res = await (signal ? Promise.race([ask, new Promise((_, no) => signal.addEventListener('abort', () => no(Object.assign(new Error('no answer'), { errorCode: 'timeout' }))))]) : ask);
   return (accessToken = res.accessToken);
 }
+// Microsoft couldn't be reached, as opposed to "you need to sign in again"
+const isNetworkError = e => /network|connectivity|timeout|post_request_failed|get_request_failed|endpoints_resolution|openid_config/i.test(`${e && e.errorCode} ${e && e.message}`);
 
 async function getToken() {
   if (!msalInstance) { showToast('Set Client ID and sign in first', 'error'); return null; }
   // Offline, a sign-in redirect would only land on an error page
   // (mid-sync this makes the remaining rows a plain "failed — retry", since nothing was sent)
   if (!navigator.onLine) { if (!busySending()) showToast('Offline — try again when connected', 'error'); return null; }
-  const accounts = msalInstance.getAllAccounts();
-  if (accounts.length === 0) {
+  if (msalInstance.getAllAccounts().length === 0) {
     if (busySending()) { authBlocked = true; return null; } // don't leave mid-sync
     login();
     return null; // redirect will navigate away
   }
-  try {
-    const res = await msalInstance.acquireTokenSilent({ scopes: ['Files.ReadWrite'], account: accounts[0] });
-    accessToken = res.accessToken;
-    return accessToken;
-  } catch (e) {
+  try { return await silentToken(); }
+  catch (e) {
+    if (isNetworkError(e)) { showToast('Couldn’t reach Microsoft — try again', 'error'); return null; } // a bad connection, not an expired sign-in
     if (busySending()) { authBlocked = true; return null; } // don't leave mid-sync
     // Silent failed, redirect to login (preserve any unsaved input first)
     saveFormDraft();
@@ -920,11 +921,11 @@ function handleAuthClick() {
 }
 
 // Every request to Excel. One that never answers (phone locked, signal lost, workbook held open elsewhere) is given up:
-// after 90 seconds for a change, 40 for anything else, so nothing can stay "sending" forever. A write given up this way becomes ⚠ and is then looked for in Excel.
+// after 90 seconds for a change, 40 for anything else, so nothing can stay "sending" forever.
+// A write given up this way becomes ⚠ and is then looked for in Excel.
+const timeLimit = ms => (typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(ms) : undefined);
 function excelFetch(url, options = {}) {
-  const limit = options.method && !/Session$/.test(url) ? 90000 : 40000;
-  const signal = typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(limit) : undefined;
-  return fetch(url, { ...options, signal });
+  return fetch(url, { ...options, signal: timeLimit(options.method && options.method !== 'GET' && !/Session$/.test(url) ? 90000 : 40000) });
 }
 
 // ── Graph API ────────────────────────────────────────────────────────────────
@@ -947,8 +948,6 @@ async function fetchColumns(base, tableName, token) {
   return { cols: (await res.json()).value.map(c => c.name) };
 }
 
-// Concurrent callers for the same table share one request
-const columnPending = {};
 // Every value in one column of a table (null if Excel says no)
 async function readColumn(base, tableName, name, token) {
   const res = await excelFetch(`${base}/tables/${encodeURIComponent(tableName)}/columns/${encodeURIComponent(name)}/dataBodyRange?$select=values`, { headers: { 'Authorization': `Bearer ${token}` } });
@@ -957,8 +956,12 @@ async function readColumn(base, tableName, name, token) {
   return values ? values.map(r => r[0]) : null;
 }
 
+// Column names are kept for 10 minutes at most: written with an old order, values would land in the wrong columns.
+// Concurrent callers for the same table share one request.
+const columnPending = {}, columnTime = {};
+function keepColumns(tableName, cols) { columnCache[tableName] = cols; columnTime[tableName] = Date.now(); }
 function getTableColumns(tableName) {
-  if (columnCache[tableName]) return Promise.resolve(columnCache[tableName]);
+  if (columnCache[tableName] && Date.now() - (columnTime[tableName] ?? Date.now()) < 600000) return Promise.resolve(columnCache[tableName]);
   if (!columnPending[tableName]) columnPending[tableName] = loadTableColumns(tableName).finally(() => delete columnPending[tableName]);
   return columnPending[tableName];
 }
@@ -973,7 +976,7 @@ async function loadTableColumns(tableName) {
     showToast(`Table error: ${err?.error?.message || res.status}`, 'error');
     return null;
   }
-  columnCache[tableName] = cols;
+  keepColumns(tableName, cols);
   return cols;
 }
 
@@ -991,11 +994,11 @@ async function warmUp() {
     const token = await silentToken();
     await Promise.all(tables.map(async t => {
       const { cols } = await fetchColumns(base, t, token);
-      if (cols && !busySending()) columnCache[t] = cols; // never swap columns mid-sync
+      if (cols && !busySending()) keepColumns(t, cols); // never swap columns mid-sync
     }));
   } catch (e) { /* warm-up is optional */ }
 }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { warmUp(); loadConfig(); checkUnconfirmed(); refreshEvents(); } });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { newDay(); warmUp(); loadConfig(); checkUnconfirmed(); refreshEvents(); } });
 
 // Keeps the workbook open for the length of a sync so Excel doesn't reopen it for every request.
 // If it can't be opened, the sync still works (just without the speed-up).
@@ -1079,6 +1082,7 @@ async function addRowsToExcel(sheetKey, payloads, onBeforeSend, sessionId) {
   }
 
   if (res.ok) return 'ok';
+  if (res.status < 500) delete columnCache[tableName]; // perhaps a column was added in Excel: look again before the retry
   const err = await res.json().catch(() => ({}));
   showToast(`Write error: ${err?.error?.message || res.status}`, 'error');
   // 5xx (busy / timeout) can still have been written; 4xx means Excel rejected it outright
@@ -1087,11 +1091,18 @@ async function addRowsToExcel(sheetKey, payloads, onBeforeSend, sessionId) {
 
 // ── Init ──────────────────────────────────────────────────────────────────────
 
+// Phones keep the app open for days: on a new day, move the date on (unless an entry is in progress or you changed it)
+let formDay = '';
+function newDay() {
+  const now = new Date(), today = localDateStr(now), date = document.getElementById('f-date');
+  if (formDay === today) return;
+  if (!formDay || (date.value === formDay && !formSnapshot())) date.value = today;
+  formDay = today;
+  document.getElementById('today-label').textContent = now.toLocaleDateString('en-US', { weekday:'long', month:'short', day:'numeric' });
+}
+
 window.onload = () => {
-  const today = new Date();
-  document.getElementById('f-date').value = localDateStr(today);
-  document.getElementById('today-label').textContent =
-    today.toLocaleDateString('en-US', { weekday:'long', month:'short', day:'numeric' });
+  newDay();
   initMsal();
   switchSheet('Credit');
   renderHistory();
@@ -1169,7 +1180,7 @@ function switchSheet(sheet) {
   sel.appendChild(Object.assign(document.createElement('option'), { value: '__other__', textContent: '✎ Other…' }));
   document.getElementById('f-method-custom').classList.remove('visible');
   document.getElementById('f-method-custom').value = '';
-  onMethodChange(); buildCategoryDropdown(); renderFavChips(); renderTrip();
+  onMethodChange(); buildCategoryDropdown(); renderFavChips();
 }
 
 // ── Favorites ────────────────────────────────────────────────────────────────
@@ -1496,7 +1507,7 @@ function deleteQueueItem(idx) {
   saveQueue();
   renderQueueReview();
   if (!link && item.hsaLinked) showToast(`Its ${HSA} row is already in Excel, remove it there`, 'error');
-  if (item.payload.currency || item.tripPair) { renderTrip(); loadTrips(); } // (a ⚠ row you delete is in Excel, so read what's left again)
+  if (item.payload.currency || item.tripPair) { renderTrip(); loadTrips(true); } // (a ⚠ row you delete is in Excel, so read what's left again)
 }
 
 let isSyncing = false;
@@ -1576,9 +1587,11 @@ function confirmQueueItem(idx) {
   renderQueueReview();
 }
 
+let syncAfterEvents = false;
 async function syncQueue() {
   if (isSyncing) return;
-  if (changingSheet) return showToast(addingEvents ? 'Adding your event to Excel — try again in a moment' : 'Excel is being updated — try again in a moment', 'error');
+  if (addingEvents) { syncAfterEvents = true; return showToast('Adding your event first, then syncing…', 'success'); }
+  if (busySending()) return showToast('Excel is being updated — try again in a moment', 'error');
   const pending = queue.filter(i => !i.uncertain);
   if (pending.length === 0) {
     if (queue.length) showToast('Review the ⚠ items in pending first', 'error');
@@ -1595,33 +1608,36 @@ async function syncQueue() {
   const syncBtn = document.getElementById('btn-sync-all');
   if (syncBtn) { syncBtn.disabled = true; syncBtn.textContent = 'Syncing…'; }
   showToast(`Syncing ${pending.length} transaction${pending.length > 1 ? 's' : ''}…`, 'success');
-  let failedCount = 0, unsureCount = 0;
-  const batches = batchBySheet(pending);
-  // Setup in parallel: open a session (only pays off with more than one request) and look up
-  // each table's columns. Writes below still go one at a time.
-  const tableNames = [...new Set(batches.map(b => tableFor(b.sheet)).filter(Boolean))];
-  const [sessionId] = await Promise.all([
-    batches.length > 1 ? openWorkbookSession() : null,
-    ...tableNames.map(t => getTableColumns(t).catch(() => null))
-  ]);
-  for (const batch of batches) {
-    if (authBlocked) break; // signed out / session expired: stop, nothing else can go through
-    let status;
-    // "sending" is saved just before the request: if the app closes mid-request, these get flagged and checked
-    // against Excel later. sentAt = what this request writes in Uploaded, so its rows can be recognised there
-    const markSending = stamp => { batch.items.forEach(i => { i.sending = true; i.sentAt = stamp; }); saveQueue(); };
-    try { status = await addRowsToExcel(batch.sheet, batch.items.map(i => i.payload), markSending, sessionId); }
-    catch (e) { status = batch.items[0].sending ? 'unsure' : 'failed'; }
-    batch.items.forEach(i => delete i.sending);
-    if (status === 'ok') { batch.items.forEach(i => { const idx = queue.indexOf(i); if (idx !== -1) queue.splice(idx, 1); }); settleTrips(batch.items); }
-    else if (status === 'unsure') { batch.items.forEach(i => (i.uncertain = true)); unsureCount += batch.items.length; }
-    else failedCount += batch.items.length;
-    saveQueue(); // confirmed rows leave the queue immediately, so an interruption can't resend them
+  let failedCount = 0, unsureCount = 0, sessionId = null;
+  try {
+    const batches = batchBySheet(pending);
+    // Setup in parallel: open a session (only pays off with more than one request) and look up
+    // each table's columns. Writes below still go one at a time.
+    const tableNames = [...new Set(batches.map(b => tableFor(b.sheet)).filter(Boolean))];
+    [sessionId] = await Promise.all([
+      batches.length > 1 ? openWorkbookSession() : null,
+      ...tableNames.map(t => getTableColumns(t).catch(() => null))
+    ]);
+    for (const batch of batches) {
+      if (authBlocked) break; // signed out / session expired: stop, nothing else can go through
+      let status;
+      // "sending" is saved just before the request: if the app closes mid-request, these get flagged and checked
+      // against Excel later. sentAt = what this request writes in Uploaded, so its rows can be recognised there
+      const markSending = stamp => { batch.items.forEach(i => { i.sending = true; i.sentAt = stamp; }); saveQueue(); };
+      try { status = await addRowsToExcel(batch.sheet, batch.items.map(i => i.payload), markSending, sessionId); }
+      catch (e) { status = batch.items[0].sending ? 'unsure' : 'failed'; }
+      batch.items.forEach(i => delete i.sending);
+      if (status === 'ok') { batch.items.forEach(i => { const idx = queue.indexOf(i); if (idx !== -1) queue.splice(idx, 1); }); settleTrips(batch.items); }
+      else if (status === 'unsure') { batch.items.forEach(i => (i.uncertain = true)); unsureCount += batch.items.length; }
+      else failedCount += batch.items.length;
+      saveQueue(); // confirmed rows leave the queue immediately, so an interruption can't resend them
+    }
+  } finally { // whatever happens, never stay "syncing"
+    closeWorkbookSession(sessionId); // rows are already confirmed; closing finishes in the background
+    badge.classList.remove('syncing');
+    syncBadge.classList.remove('syncing'); syncBadge.textContent = '⇪ sync';
+    isSyncing = false;
   }
-  closeWorkbookSession(sessionId); // rows are already confirmed; closing finishes in the background
-  badge.classList.remove('syncing');
-  syncBadge.classList.remove('syncing'); syncBadge.textContent = '⇪ sync';
-  isSyncing = false;
   renderQueueReview();
   if (!authBlocked) refreshBalances(); // (when sign-in expired, refreshing would redirect and hide the message)
   if (authBlocked) showToast('Sign-in expired — sign in, then sync again', 'error');
@@ -1633,7 +1649,7 @@ async function syncQueue() {
   if (!authBlocked) { checkUnconfirmed(); pushNewEvents(); }
 }
 
-window.addEventListener('online', () => { if (!queueMode && queue.some(i => !i.uncertain)) { showToast('Back online — syncing…', 'success'); setTimeout(syncQueue, 1000); } });
+window.addEventListener('online', () => { checkUnconfirmed(); refreshEvents(); if (!queueMode && queue.some(i => !i.uncertain)) { showToast('Back online — syncing…', 'success'); setTimeout(syncQueue, 1000); } });
 
 // ── Submit ────────────────────────────────────────────────────────────────────
 
@@ -1645,7 +1661,7 @@ async function commitRows(rows, label) {
     rows.forEach((r, i) => (r.group = { id, i: i + 1, n: rows.length }));
   }
   const signedIn = !!msalInstance && msalInstance.getAllAccounts().length > 0;
-  if (!navigator.onLine || !signedIn || queueMode || changingSheet) {
+  if (!navigator.onLine || !signedIn || queueMode || busySending()) { // (Excel takes one change at a time)
     rows.forEach(r => queue.push(r)); saveQueue();
     const why = !navigator.onLine ? 'offline, will sync later' : !signedIn ? 'sign in to sync' : `${queue.length} pending`;
     showToast(`✓ Queued — ${why}`, 'success');
@@ -1713,7 +1729,7 @@ async function submitTransaction() {
   }
   if (!pot && currentSheet === 'Cash' && isForeignAccount(method)) return showToast(`Set up ${method} in EventsLocalTable first, so its money isn’t counted as dollars`, 'error');
   if (pot) {
-    const bad = tripSpendProblem(pot, cost, method, category);
+    const bad = tripSpendProblem(pot, cost, category);
     if (bad) return showToast(bad, 'error');
     tripFields = { local: cost, currency: pot.currency };
     const has = tripLeft(pot).local;
@@ -1776,7 +1792,7 @@ function resetForm() {
   activeFav = null;
   showPayAmt(false);
   document.querySelectorAll('.fav-chip').forEach(c => c.classList.remove('active'));
-  onMethodChange(); onCategoryChange(); renderTrip();
+  onMethodChange(); onCategoryChange();
 }
 
 // ── Form Draft (preserves unsaved input across the sign-in redirect) ──────────
@@ -1823,7 +1839,7 @@ function restoreFormDraft() {
 }
 
 function applyFormSnapshot(draft) {
-  switchSheet(draft.sheet);
+  if (draft.sheet !== formSheet) switchSheet(draft.sheet); // (you may be looking at Balances or Analysis)
 
   document.getElementById('f-date').value = draft.date || document.getElementById('f-date').value;
   document.getElementById('f-venue').value = draft.venue || '';
@@ -1902,20 +1918,25 @@ function saveConfig() {
   const oldPath = localStorage.getItem('cf_file_path');
   if (filePath && oldPath && filePath !== oldPath && (queue.length || newEvents.length))
     return showToast(`${queue.length ? 'Sync or delete what’s pending' : 'Reload from Excel so the new event is added'} first. It would go to the other workbook`, 'error');
+  const setupNow = () => [workbookBase(), ...Object.keys(SHEETS).map(tableFor)].join('|'), before = setupNow(), newClient = clientId && clientId !== localStorage.getItem('cf_client_id');
   if (clientId) localStorage.setItem('cf_client_id', clientId);
   if (filePath) localStorage.setItem('cf_file_path', filePath);
   Object.keys(SHEETS).forEach(k => {
     const name = document.getElementById(`cfg-${k.toLowerCase()}-table`).value.trim();
     if (name) localStorage.setItem(`cf_table_${k.toLowerCase()}`, name);
   });
-  // Nothing read from the previous file may show as if it came from the new one
-  columnCache = {}; balanceCache = null; balanceTs = 0; analysisCache = null; configLoadedAt = 0;
-  trips = []; tripEpoch++; localStorage.removeItem('cf_trips'); events = []; localStorage.removeItem('cf_events'); renderSub2(); renderTrip(); refreshEvents();
-  if (clientId && !msalInstance) initMsal();
-  refreshBalances(); // reloads the tab if it's the one showing
-  if (document.getElementById('analysis-section').style.display !== 'none') loadAnalysis();
+  if (newClient) initMsal();
+  if (setupNow() !== before) startOver();
   showToast('✓ Settings saved', 'success');
   setTimeout(closeConfig, 600);
+}
+// Another file or table: nothing read from the previous one may show as if it came from the new one
+function startOver() {
+  columnCache = {}; balanceCache = null; balanceTs = 0; analysisCache = null; configLoadedAt = 0;
+  trips = []; tripEpoch++; localStorage.removeItem('cf_trips'); events = []; localStorage.removeItem('cf_events'); tripsLoadedAt = tripsSettledAt = eventsLoadedAt = 0; renderSub2(); renderTrip();
+  loadConfig(); refreshEvents();
+  refreshBalances(); // reloads the tab if it's the one showing
+  if (document.getElementById('analysis-section').style.display !== 'none') loadAnalysis();
 }
 
 function escHtml(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
@@ -1928,7 +1949,7 @@ async function getLastRow(tableName) {
   const base = workbookBase();
   if (!base) return null;
   try {
-    const res = await excelFetch(`${base}/tables/${encodeURIComponent(tableName)}/range/lastRow`, { headers: { 'Authorization': `Bearer ${token}` } });
+    const res = await excelFetch(`${base}/tables/${encodeURIComponent(tableName)}/range/lastRow?$select=values`, { headers: { 'Authorization': `Bearer ${token}` } });
     if (!res.ok) return null;
     const data = await res.json();
     return data.values ? data.values[0] : null;
@@ -1982,11 +2003,11 @@ async function getFutureSums(sheetKey) {
   const [dates, methods, costs] = await Promise.all(names.map(n => readColumn(base, tableName, n, token)));
   if (!dates || !methods || !costs) return null;
   // A foreign account's balance runs on Local, not on Cost. Read that column only if there's a future row that needs it
-  if (methods.some((m, i) => isForeignAccount(m) && cellToSerial(dates[i]) > monthEndSerial())) {
+  const t = new Date(); const today = excelSerial(t.getFullYear(), t.getMonth() + 1, t.getDate());
+  if (methods.some((m, i) => isForeignAccount(m) && cellToSerial(dates[i]) > today)) {
     const col = find('local'), locals = col && await readColumn(base, tableName, col, token);
     if (locals) methods.forEach((m, i) => { if (isForeignAccount(m) && typeof locals[i] === 'number') costs[i] = locals[i]; });
   }
-  const t = new Date(); const today = excelSerial(t.getFullYear(), t.getMonth() + 1, t.getDate());
   const cutoff = monthEndSerial();
   const monthEnd = excelSerial(t.getFullYear(), t.getMonth() + 2, 0); // last day of this month
   // sums/count: rows after today (for "As of today")
@@ -2057,6 +2078,7 @@ async function loadBalances() {
     return;
   }
   document.getElementById('balance-main').innerHTML = '<div class="bal-loading">Loading…</div>';
+  const base = workbookBase();
 
   try {
     // Retire and Travel are extras: if either can't be read, the rest still shows
@@ -2069,6 +2091,7 @@ async function loadBalances() {
       getFutureSums('Retire').catch(() => null),
       getTravel().catch(() => [])
     ]);
+    if (base !== workbookBase()) return; // you switched files meanwhile; that starts its own load
     if (!cashRow && !creditRow) throw new Error('no data');
 
     balanceCache = { Cash: cashRow, Credit: creditRow, Retire: retireRow };
@@ -2238,10 +2261,10 @@ function setPayAmount(kind) {
   payKind = kind; showPayAmt(true);
   const cost = document.getElementById('f-cost');
   cost.value = '';
-  getPayAmount(f.autoFillCol, kind).then(val => {
-    if (activeFav !== idx || payKind !== kind) return; // moved on meanwhile
-    const num = typeof val === 'number' ? val : parseFloat(val);
-    if (isFinite(num)) cost.value = fmtMoney(num);
+  getPayAmount(f.autoFillCol, kind).catch(() => null).then(val => {
+    if (activeFav !== idx || payKind !== kind || cost.value) return; // moved on, or typed an amount meanwhile
+    if (typeof val === 'number') cost.value = fmtMoney(val);
+    else showToast('Couldn’t read the balance — type the amount', 'error');
     cost.focus();
   });
 }
@@ -2270,12 +2293,13 @@ async function loadAnalysis() {
   if (!analysisCache) say('Loading…');
   const token = await getToken();
   const base = workbookBase();
-  if (!token || !base) return;
+  if (!token || !base) { if (!analysisCache) say('Couldn’t load — tap ↻ to try again'); return; }
   const get = path => excelFetch(`${base}/${path}?$select=values,columnIndex`, { headers: { 'Authorization': `Bearer ${token}` } })
     .then(r => (r.ok ? r.json() : null)).catch(() => null);
   const table = `tables/${encodeURIComponent(tableFor('Analysis'))}`;
   // All three reads go out together. AnalysisAvg is a table of its own; a named range is the fallback.
   let [head, last, avg] = await Promise.all([get(`${table}/headerRowRange`), get(`${table}/range/lastRow`), get(`tables/${ANALYSIS_NAME}/range`)]);
+  if (base !== workbookBase()) return; // you switched files meanwhile
   if (!head || !last || !head.values || !last.values) return say('Couldn’t read AnalysisTable');
   if (!avg || !avg.values) avg = await get(`names/${ANALYSIS_NAME}/range`);
   const headers = head.values[0].map(h => String(h ?? '').trim());
@@ -2364,7 +2388,7 @@ async function startNewMonth() {
   if (!confirm(`This changes the Analysis sheet in Excel:\n\n• adds ${months.length === 1 ? 'a row' : `${months.length} rows`} above the green line for ${months.map(monthName).join(', ')}, with the formulas of the row above\n• sets the last row to ${monthName(cur)}\n\nClose the workbook first if it's open for editing. Continue?`)) return;
 
   changingSheet = true;
-  let done = 0, blankRow = false, sessionId = null;
+  let done = 0, step = '', at = '', sessionId = null; // step: the change to the sheet that's under way
   try {
     const token = await getToken();
     const base = workbookBase();
@@ -2374,7 +2398,7 @@ async function startNewMonth() {
     if (sessionId) headers['workbook-session-id'] = sessionId;
     const call = async (method, path, body) => {
       const res = await excelFetch(`${base}/${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined });
-      if (!res.ok) { const err = await res.json().catch(() => ({})); throw new Error(err?.error?.message || `Excel said ${res.status}`); }
+      if (!res.ok) { const err = await res.json().catch(() => ({})); throw Object.assign(new Error(err?.error?.message || `error ${res.status}`), { status: res.status }); }
       return res.status === 204 ? null : res.json();
     };
     for (const month of months) {
@@ -2396,21 +2420,25 @@ async function startNewMonth() {
       const c1 = colName(used.columnIndex), c2 = colName(used.columnIndex + used.columnCount - 1);
       const above = await call('GET', `${ws}/range(address='${c1}${green - 1}:${c2}${green - 1}')?$select=formulasR1C1`);
       const [y, m] = month.split('-').map(Number);
-      const at = k => k + used.columnIndex - t.columnIndex; // position in the copied row → position in the table
-      const fill = above.formulasR1C1[0].map((f, k) => at(k) === yi ? y : at(k) === mi ? m : (typeof f === 'string' && f.startsWith('=') ? f : null));
+      const pos = k => k + used.columnIndex - t.columnIndex; // position in the copied row → position in the table
+      const fill = above.formulasR1C1[0].map((f, k) => pos(k) === yi ? y : pos(k) === mi ? m : (typeof f === 'string' && f.startsWith('=') ? f : null));
+      step = 'insert'; at = month;
       await call('POST', `${ws}/range(address='${green}:${green}')/insert`, { shift: 'Down' });
-      blankRow = true;
+      step = 'fill';
       await call('PATCH', `${ws}/range(address='${c1}${green}:${c2}${green}')`, { formulasR1C1: [fill] });
-      blankRow = false;
+      step = 'relabel';
       // The current month's row has moved down two (green line + the new row): relabel it, touching nothing else
       const [ny, nm] = nextMonth(month).split('-').map(Number), last = green + 2;
       await call('PATCH', `${ws}/range(address='${colName(t.columnIndex)}${last}:${colName(t.columnIndex + head.length - 1)}${last}')`,
         { values: [head.map((h, k) => (k === yi ? ny : k === mi ? nm : null))] });
-      done++;
+      step = ''; done++;
     }
     showToast(`✓ ${monthName(cur)} started in Excel`, 'success');
   } catch (e) {
-    showToast(blankRow ? 'A blank row was added above the green line but couldn’t be filled. In Excel, delete it or copy the row above into it.'
+    // (no clear answer to the insert: the row may be there or not)
+    showToast(step === 'insert' && !(e.status < 500) ? 'Excel didn’t confirm. Look above the green line in Analysis: if a blank row was added, delete it, then try again'
+      : step === 'relabel' ? `The ${monthName(at)} row was added, but the last row may still say ${monthName(at)}. In Excel, set its Year and Month to ${monthName(nextMonth(at))}`
+      : step === 'fill' ? 'A blank row was added above the green line but couldn’t be filled. In Excel, delete it or copy the row above into it.'
       : `${done ? `Added ${done} month${done > 1 ? 's' : ''}, then stopped` : 'Nothing was changed'}: ${e.message}`, 'error');
   } finally {
     closeWorkbookSession(sessionId);
@@ -2613,7 +2641,7 @@ function renderMonthly() {
 
 async function commitMonthly(key) {
   if (monthlyBusy) return;
-  const item = MONTHLY_ITEMS.find(i => i.key === key);
+  const item = MONTHLY_ITEMS.find(i => i.key === key), month = viewMonth; // (you can page on while it's being sent)
   if (monthlyMissing(item, viewMonth).length) return showToast('Add the missing settings in Excel first', 'error');
   const t = monthlyText(item, viewMonth);
   const read = id => parseMoneyInput(document.getElementById(id).value);
@@ -2652,8 +2680,8 @@ async function commitMonthly(key) {
   monthlyBusy = false;
   if (!ok) return;
 
-  monthly[viewMonth] = monthly[viewMonth] || {};
-  monthly[viewMonth][key] = { amount: A, date };
+  monthly[month] = monthly[month] || {};
+  monthly[month][key] = { amount: A, date };
   saveMonthly();
   addHistory(t.label, rows[0].payload.cost < 0 ? -A : A, '', sheet, date);
   expandedMonthly = null;
@@ -2794,13 +2822,18 @@ function saveNewEvent() {
   else pushNewEvents(true);
 }
 
-async function loadEvents() {
+let eventsLoadedAt = 0;
+async function loadEvents(now) {
   const base = workbookBase();
+  if (!now && Date.now() - eventsLoadedAt < 600000) return; // like loadConfig: at most every 10 minutes on its own
   if (!base || !navigator.onLine || !msalInstance || !msalInstance.getAllAccounts().length) return;
   try {
     const res = await excelFetch(`${base}/tables/EventsSub2/range?$select=values`, { headers: { 'Authorization': `Bearer ${await silentToken()}` } });
-    if (!res.ok) return; // keep what's on the phone
-    events = ((await res.json()).values || []).slice(1).map(r => String(r[0] ?? '').trim()).filter(Boolean);
+    if (!res.ok || base !== workbookBase()) return; // keep what's on the phone
+    const next = ((await res.json()).values || []).slice(1).map(r => String(r[0] ?? '').trim()).filter(Boolean);
+    eventsLoadedAt = Date.now();
+    if (next.join('\n') === events.join('\n')) return; // unchanged: leave the open dropdown alone
+    events = next;
     localStorage.setItem('cf_events', JSON.stringify(events));
     renderSub2();
   } catch (e) { /* keep what's on the phone */ }
@@ -2824,18 +2857,20 @@ async function pushNewEvents(manual) {
       const res = await excelFetch(`${base}/tables/${path}`, { method: body ? 'POST' : 'GET', headers, body: body && JSON.stringify(body) });
       if (res.status === 404) return null;
       const json = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(json?.error?.message || `Excel said ${res.status}`);
+      if (!res.ok) throw new Error(json?.error?.message || `error ${res.status}`);
       return json;
     };
     for (const ev of [...newEvents]) {
-      for (const table of ['EventsSub2', 'EventsTable', ...(ev.currency ? [TRIP_TABLE] : [])]) {
-        const t = await call(`${table}/range?$select=values`);
+      const tables = ['EventsSub2', 'EventsTable', ...(ev.currency ? [TRIP_TABLE] : [])];
+      const read = await Promise.all(tables.map(x => call(`${x}/range?$select=values`)));
+      for (const [k, table] of tables.entries()) {
+        const t = read[k];
         const head = t ? t.values[0].map(h => lc(h)) : [], col = table === 'EventsSub2' ? 0 : head.indexOf('event');
         if (!t || col < 0) { if (table === 'EventsSub2') throw new Error('table EventsSub2 not found'); missing.add(table); continue; }
         if (t.values.slice(1).some(r => lc(r[col]) === lc(ev.name))) continue;
         // Other columns stay null, so Excel fills in their formulas
         await call(`${table}/rows/add`, { values: [head.map((h, k) => (k === col ? ev.name : h === 'currency' ? ev.currency : null))] });
-        const rows = (await call(`${table}/range?$select=values`)).values, last = rows[rows.length - 1], above = rows.length > 2 ? rows[rows.length - 2] : [];
+        const last = (await call(`${table}/range/lastRow?$select=values`)).values[0], above = t.values.length > 1 ? t.values[t.values.length - 1] : [];
         if (last.some((v, k) => v === '' && above[k] !== '' && above[k] != null && !['done', 'currency'].includes(head[k]))) unfilled.add(table);
       }
       newEvents = newEvents.filter(e => e !== ev);
@@ -2851,12 +2886,13 @@ async function pushNewEvents(manual) {
   else if (added.length) showToast(`✓ ${added.join(', ')} added to Excel`, 'success');
   else if (manual && problem) showToast(`Saved on the phone, not in Excel yet. It’s tried again when you reopen the app. Excel said: ${problem}`, 'error');
   renderSub2();
-  loadTrips(); checkUnconfirmed(); // (both stand back while the tables are changing)
+  if (syncAfterEvents) { syncAfterEvents = false; syncQueue(); } // you tapped Sync meanwhile
+  else { loadTrips(true); checkUnconfirmed(); } // (both stand back while the tables are changing)
 }
 
 // Sign-in, returning to the app, reload, another file
 // (manual = you tapped Reload, so it also says why a waiting event still can't be added)
-function refreshEvents(manual) { loadEvents(); loadTrips(); pushNewEvents(manual); }
+function refreshEvents(manual) { loadEvents(manual); loadTrips(manual); pushNewEvents(manual); }
 
 // ── Trips (Cash) ─────────────────────────────────────────────────────────────
 // Foreign money you hold on a trip. Everything is rows in CashTable, tagged with the trip name in Sub2:
@@ -2874,6 +2910,7 @@ const TRIP_COLUMNS_MSG = 'Add the columns Local and Currency to the Cash table f
 let trips = readJSON('cf_trips', []);              // [{ name, currency, local, usd }] as last read from Excel
 let tripName = localStorage.getItem('cf_trip') || ''; // the trip that's switched on (stays on between entries)
 let tripEpoch = 0;                                  // goes up when rows reach Excel, so an older read is dropped
+let tripsLoadedAt = 0, tripsSettledAt = 0;
 let tripBusy = false;
 
 const isForeignAccount = m => /\([a-z]{3}\)$/.test(lc(m)) && SHEETS.Cash.methods.some(x => lc(x) === lc(m));
@@ -2885,6 +2922,7 @@ const formMethod = () => { const m = document.getElementById('f-method').value; 
 const cashTrip = () => (currentSheet !== 'Cash' ? null
   : isForeignAccount(formMethod()) ? trips.find(t => lc(t.name) === lc(formMethod())) || null
   : activeFav === null ? activeTrip() : null);
+const columnsProblem = () => { const cols = columnCache[tableFor('Cash')]; return cols && !hasTripColumns(cols) ? TRIP_COLUMNS_MSG : ''; };
 const hasTripColumns = cols => ['local', 'currency'].every(n => cols.some(c => c.trim().toLowerCase() === n));
 function tripDecimals(t) {
   try { return t && t.currency ? new Intl.NumberFormat('en-US', { style: 'currency', currency: t.currency }).resolvedOptions().maximumFractionDigits : 2; }
@@ -2922,22 +2960,24 @@ function tripUsd(t, local) {
 function settleTrips(items) {
   const mine = items.filter(i => i.payload.currency);
   if (!mine.length) return;
-  tripEpoch++;
+  tripEpoch++; tripsSettledAt = Date.now();
   mine.forEach(i => { const t = trips.find(x => isTripRow(i, x.name)); if (t) { addToTrip(t, i.payload); t.rate = ratio(t) || t.rate || 0; } });
   localStorage.setItem('cf_trips', JSON.stringify(trips));
   renderTrip();
 }
 
 function parseTrips(values) {
-  const num = v => (typeof v === 'number' ? round2(v) : parseFloat(v) || 0);
+  const num = v => round2(toNum(v) || 0);
   return tableRows(values)
     .map(r => ({ name: String(r.event ?? '').trim(), currency: String(r.currency ?? '').trim().toUpperCase(), local: num(r['local left']), usd: num(r['usd left']), done: String(r.done ?? '').trim(), ...(r['local left'] === '' ? { noFormula: true } : {}), ...(r.event !== String(r.event ?? '').trim() ? { spaces: true } : {}) }))
     .filter(t => t.name && t.currency && !t.done)
     .map(({ done, ...t }) => t);
 }
 
-// Silent, like loadConfig. Skipped while a trip row is ⚠: Excel's figures may or may not include it.
-async function loadTrips() {
+// Silent, like loadConfig, and at most once a minute on its own. Skipped while a trip row is ⚠ (Excel's figures may or
+// may not include it) and for a minute after a sync (Excel can still answer with the figures from before it).
+async function loadTrips(now) {
+  if (Date.now() - tripsSettledAt < 60000 || (!now && Date.now() - tripsLoadedAt < 60000)) return;
   const base = workbookBase();
   if (!base || !navigator.onLine || busySending() || !msalInstance || !msalInstance.getAllAccounts().length) return;
   if (queue.some(i => i.uncertain && i.payload.currency)) return;
@@ -2947,7 +2987,8 @@ async function loadTrips() {
     const res = await excelFetch(`${base}/tables/${TRIP_TABLE}/range?$select=values`, { headers: { 'Authorization': `Bearer ${token}` } });
     if (!res.ok && res.status !== 404) return;
     const next = res.ok ? parseTrips((await res.json()).values || [[]]) : []; // no such table: no trips
-    if (epoch !== tripEpoch || busySending() || queue.some(i => i.uncertain && i.payload.currency)) return;
+    if (epoch !== tripEpoch || base !== workbookBase() || busySending() || queue.some(i => i.uncertain && i.payload.currency)) return;
+    tripsLoadedAt = Date.now();
     next.forEach(t => (t.rate = ratio(t) || (trips.find(o => o.name === t.name) || {}).rate || 0));
     // Trips made on the phone that Excel doesn't have yet
     trips = next.concat(newEvents.filter(e => e.currency && !next.some(t => lc(t.name) === lc(e.name))).map(e => ({ ...e, local: 0, usd: 0 })));
@@ -2993,14 +3034,13 @@ function tripBroken(t) {
   if (l.local * l.usd < 0 || (l.usd === 0 && l.local !== 0 && Math.abs(l.local * (tripRate(t) || 1)) >= 0.02)) return `${t.name} doesn’t add up (${tripMoney(t, l.local)}, ${l.usd < 0 ? '−' : ''}$${fmtMoney(l.usd)}). Check its rows in Excel`;
   return t.noFormula ? `Local left is empty for ${t.name} in EventsLocalTable. Fill its formulas down, then reload` : '';
 }
-function tripSpendProblem(t, local, method, category) {
+function tripSpendProblem(t, local, category) {
   const broken = tripBroken(t);
   if (broken) return broken;
   if (!tripRate(t)) return `No ${t.currency} yet — add a Convert first`;
   if (local === 0) return 'Enter a valid cost';
-  if (isForeignAccount(t.name)) return columnCache[tableFor('Cash')] && !hasTripColumns(columnCache[tableFor('Cash')]) ? TRIP_COLUMNS_MSG : '';
-  if (!category) return 'Pick a category (a trip row without one counts as a conversion)';
-  return columnCache[tableFor('Cash')] && !hasTripColumns(columnCache[tableFor('Cash')]) ? TRIP_COLUMNS_MSG : '';
+  if (!category && !isForeignAccount(t.name)) return 'Pick a category (a trip row without one counts as a conversion)';
+  return columnsProblem();
 }
 
 // The foreign account a trip's cash can come from or go back to, when it's in the same currency (PB ⇄ cash)
@@ -3065,7 +3105,7 @@ function convertProblem({ t, back, account, partner, usd, local, date }) {
   if (!(usd > 0 || (partner && usd === 0)) || !(local > 0)) return 'Enter both amounts';
   if (back && local > tripLeft(t).local) return `Only ${tripMoney(t, tripLeft(t).local)} left`;
   if (!date) return 'Date is required';
-  return columnCache[tableFor('Cash')] && !hasTripColumns(columnCache[tableFor('Cash')]) ? TRIP_COLUMNS_MSG : '';
+  return columnsProblem();
 }
 function renderConvert() {
   const x = convertInput(), { t, back } = x, set = (id, s) => (document.getElementById(id).textContent = s);
